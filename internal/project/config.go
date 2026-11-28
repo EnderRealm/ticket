@@ -193,6 +193,24 @@ func Load() (Config, error) {
 	return mergeConfigs(local, shared), nil
 }
 
+// LoadFor is Load with centralRoot standing in for a central root the local
+// config does not record yet, for `tk init` choosing one: it reads the shared
+// config there on Load's terms, so a name can be checked against that store's
+// registrations before anything is saved, and the save that follows carries
+// them over rather than writing the shared config from the local half alone.
+func LoadFor(centralRoot string) (Config, error) {
+	local, err := loadLocalOnly()
+	if err != nil {
+		return Config{}, err
+	}
+	local.CentralRoot = centralRoot
+	shared, err := loadFile(filepath.Join(centralRoot, configFileName))
+	if err != nil {
+		return Config{}, err
+	}
+	return mergeConfigs(local, shared), nil
+}
+
 // Save writes the config to both local and shared files, splitting fields
 // appropriately. Local gets top-level fields + per-project path and
 // verify_timeout. Shared gets

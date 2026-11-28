@@ -64,7 +64,7 @@ Verification & Landing:
   unmark <id>            Undo the last mark; the status before it
 
 Setup, Server & Journal:
-  init                   Initialize tk and register a project
+  init                   Register a project named ^[a-z0-9][a-z0-9-]*$
   status                 System status and project overview
   sync                   Sync ticket changes to git
   serve                  Start MCP server on stdio

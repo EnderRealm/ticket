@@ -5,8 +5,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+)
+
+// The sources ResolveName reports a name as coming from.
+const (
+	SourceFlag      = "flag"
+	SourceConfig    = "config"
+	SourceGitRemote = "git_remote"
+	SourceDirname   = "dirname"
 )
 
 // ResolveName resolves project name with precedence:
@@ -22,22 +31,22 @@ func ResolveName(cfg Config, cwd string, explicit string) (name string, source s
 		if n == "" {
 			return "", "none"
 		}
-		return n, "flag"
+		return n, SourceFlag
 	}
 
 	if fromPath, ok := matchProjectByPath(cfg, cwd); ok {
-		return fromPath, "config"
+		return fromPath, SourceConfig
 	}
 
 	if fromRemote, ok := projectFromGitRemote(cwd); ok {
 		if n := sanitizeProjectName(fromRemote); n != "" {
-			return n, "git_remote"
+			return n, SourceGitRemote
 		}
 	}
 
 	if fromDir, ok := projectFromDir(cwd); ok {
 		if n := sanitizeProjectName(fromDir); n != "" {
-			return n, "dirname"
+			return n, SourceDirname
 		}
 	}
 
@@ -352,6 +361,27 @@ func ValidName(name string) bool {
 		return false
 	}
 	return name != "" && name != "." && name != ".."
+}
+
+// NamePattern is the grammar a project name is registered under: the one the
+// weft-service/v2 contract carries, so every project registered is one weft can
+// run. Lowercase only, because APFS folds case by default and two names that
+// differ only in case would share one store directory while reading as two
+// namespaces everywhere else. It is held where a name is registered and nowhere
+// else: ValidName stays the bound every read applies, so a name registered
+// before the rule keeps loading and `tk audit` reports it for renaming. Root's
+// leading underscore keeps it outside the grammar, which is what reserves it.
+const NamePattern = `^[a-z0-9][a-z0-9-]*$`
+
+// NameRule states NamePattern in words, for the refusals and findings that
+// name it.
+const NameRule = "a project name is lowercase letters, digits and hyphens, starting with a letter or digit (" + NamePattern + ")"
+
+var namePattern = regexp.MustCompile(NamePattern)
+
+// RegistrableName reports whether a name may be registered as a project.
+func RegistrableName(name string) bool {
+	return namePattern.MatchString(name)
 }
 
 // sanitizeProjectName returns the name if it is safe to join into a path,

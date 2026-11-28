@@ -868,3 +868,39 @@ func TestAuditSaysACleanStoreIsClean(t *testing.T) {
 		t.Errorf("a drill-in with nothing to list should say so:\n%s", drill)
 	}
 }
+
+// A project registered before the name rule is reported by name with the
+// rename remedy, in the summary, its drill-in and --json; a conforming one is
+// not.
+func TestAuditReportsAProjectNameOutsideTheRule(t *testing.T) {
+	setupFrontierStore(t, "NextBoard", "alpha")
+
+	summary := captureAudit(t, "")
+	if count, command := summaryRow(t, summary, ticket.ProjectNameOutsideGrammar); count != 1 || command != "tk audit project-name" {
+		t.Errorf("summary row = (%d, %q), want one finding listed by `tk audit project-name`:\n%s", count, command, summary)
+	}
+
+	drill := captureAudit(t, ticket.ProjectNameOutsideGrammar)
+	if !contains(drill, `project "NextBoard"`) || !contains(drill, "tk project rename") || contains(drill, `"alpha"`) {
+		t.Errorf("drill-in should name NextBoard and the rename remedy, and only it:\n%s", drill)
+	}
+
+	jsonOutput = true
+	defer func() { jsonOutput = false }()
+	out := captureAudit(t, "")
+	var result ticket.AuditReport
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("json parse: %v\noutput: %s", err, out)
+	}
+	if len(result.ProjectNames) != 1 || result.ProjectNames[0].Project != "NextBoard" || !contains(result.ProjectNames[0].Detail, "tk project rename") {
+		t.Errorf("project_names = %+v, want NextBoard with the rename remedy", result.ProjectNames)
+	}
+
+	scoped := captureAudit(t, "", "project", "alpha")
+	if err := json.Unmarshal([]byte(scoped), &result); err != nil {
+		t.Fatalf("json parse: %v\noutput: %s", err, scoped)
+	}
+	if len(result.ProjectNames) != 0 {
+		t.Errorf("--project=alpha carried another project's name finding: %+v", result.ProjectNames)
+	}
+}

@@ -15,7 +15,7 @@ import (
 
 var auditCmd = &cobra.Command{
 	Use:   "audit [cause]",
-	Short: "Summarise the store's findings by cause — invalid parents, epics whose stored status is no longer read, tickets missing body content, tickets with a criterion carrying both a verify: and a test: line, tickets storing a legacy Review Log, files that cannot be read as tickets, and files whose id names another project — and list one cause's tickets with `tk audit <cause>`",
+	Short: "Summarise the store's findings by cause — invalid parents, epics whose stored status is no longer read, tickets missing body content, tickets with a criterion carrying both a verify: and a test: line, tickets storing a legacy Review Log, files that cannot be read as tickets, files whose id names another project, and projects registered under a name outside the project name rule — and list one cause's tickets with `tk audit <cause>`",
 	Long: "With no argument, report one line per cause: how many findings it has, and the command that lists them. " +
 		"The per-ticket listings and the overview are two different outputs, and printing both left the report unreadable — " +
 		"one class alone runs to hundreds of lines on a real store and pushes the classes with the fewest findings, and the most to act on, off the top of the terminal. " +
@@ -33,8 +33,10 @@ var auditCmd = &cobra.Command{
 		"the section is stripped from the body on read and the ticket's next write drops it from the file, so this is the list of what is still there. " +
 		"Every file that could not be read as a ticket at all, which exits non-zero: it is a ticket no listing yields, and " +
 		"it could be any epic's child, so no epic in its project reads done or closed while it stands. " +
-		"And every file whose stored id names a project other than the directory holding it: the directory decides a ticket's " +
+		"Every file whose stored id names a project other than the directory holding it: the directory decides a ticket's " +
 		"project, so such a file is read as no project's ticket and appears in no listing until it is moved or its id is fixed. " +
+		"And every project this machine's config registers under a name outside the project name rule (lowercase letters, digits and hyphens, starting with a letter or digit): " +
+		"it was registered before the rule and still loads and works, but `tk init` would refuse it now and weft cannot run it, so rename it with `tk project rename`. " +
 		"Read-only — nothing is rewritten.",
 	Args: cobra.MaximumNArgs(1),
 	RunE: runAudit,
@@ -90,6 +92,11 @@ var auditCauses = []auditCause{
 		name:  string(ticket.FileSkipForeignNamespace),
 		count: func(a *ticket.AuditReport) int { _, f := splitFileSkips(a.SkippedFiles); return len(f) },
 		print: func(a *ticket.AuditReport) { _, f := splitFileSkips(a.SkippedFiles); printForeignFiles(f) },
+	},
+	{
+		name:  ticket.ProjectNameOutsideGrammar,
+		count: func(a *ticket.AuditReport) int { return len(a.ProjectNames) },
+		print: func(a *ticket.AuditReport) { printProjectNames(a.ProjectNames) },
 	},
 }
 
@@ -197,6 +204,11 @@ func runAudit(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	cfg, err := project.Load()
+	if err != nil {
+		return err
+	}
+	audit.ProjectNames = ticket.ProjectNameIssues(cfg)
 
 	if proj != "" {
 		var filtered []ticket.ParentViolation
@@ -234,6 +246,13 @@ func runAudit(cmd *cobra.Command, args []string) error {
 			}
 		}
 		audit.SkippedFiles = skippedFiles
+		var names []ticket.ProjectNameIssue
+		for _, n := range audit.ProjectNames {
+			if n.Project == proj {
+				names = append(names, n)
+			}
+		}
+		audit.ProjectNames = names
 	}
 
 	unreadable, _ := splitFileSkips(audit.SkippedFiles)
@@ -247,6 +266,9 @@ func runAudit(cmd *cobra.Command, args []string) error {
 		}
 		if audit.Content == nil {
 			audit.Content = []ticket.ContentIssue{}
+		}
+		if audit.ProjectNames == nil {
+			audit.ProjectNames = []ticket.ProjectNameIssue{}
 		}
 		data, err := json.MarshalIndent(audit, "", "  ")
 		if err != nil {
@@ -525,6 +547,18 @@ func printForeignFiles(files []ticket.FileSkip) {
 	fmt.Printf("\n%d file(s) store an id naming another project, so they are not read as tickets where they sit. "+
 		"The audit read each of these in full, so the rest of the report is complete without them. "+
 		"Move the file to the project its id names, or fix the id field — until then it is in no listing, resolves for no reference, and counts as no epic's child, so an epic that was counting it can now read done\n", len(files))
+}
+
+// printProjectNames lists the projects registered under a name outside the
+// registration rule. Each still loads and works; it is a name `tk init` would
+// now refuse, and weft cannot run, so the remedy is a rename.
+func printProjectNames(names []ticket.ProjectNameIssue) {
+	// Quoted for the reason printIncompleteReport quotes a project name.
+	for _, n := range names {
+		fmt.Printf("project %q: %s\n", n.Project, n.Detail)
+	}
+	fmt.Printf("\n%d project(s) are registered under a name outside the rule — each still loads and works, but weft cannot run it. "+
+		"Rename each with `tk project rename`\n", len(names))
 }
 
 // storedStatus renders a status read straight off a ticket file. A status is

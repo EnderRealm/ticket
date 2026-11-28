@@ -171,7 +171,7 @@ Verification & Landing:
   unmark <id>            Undo the last mark; the status before it
 
 Setup, Server & Journal:
-  init                   Initialize tk and register a project
+  init                   Register a project named ^[a-z0-9][a-z0-9-]*$
   status                 System status and project overview
   sync                   Sync ticket changes to git
   serve                  Start MCP server on stdio
@@ -189,6 +189,8 @@ testing = landed, waiting on a person's test; its dependents are not blocked.
 An epic's status is derived from its children; see tk edit --help.
 --workflow-kind generic marks work no run can do; see tk create --help.
 ```
+
+A project name is registered only if it matches `^[a-z0-9][a-z0-9-]*$`, the grammar the weft-service/v2 contract carries; `_root` is the one reserved exception and is never registered as a project. `tk init` lowercases a name it derived from the git remote or the directory when that alone makes it valid, and says so on stderr; it refuses a derived name that still breaks the rule, and a `--project` that breaks it, naming the rule and writing nothing. A name the central store already registers is joined as it stands, even outside the rule — from a re-run, another checkout or another machine, first-time setup included — so the config still loads, the project's tickets still read and write, and no lowercase twin is registered on the same directory; `tk audit` reports the name as the `project-name` cause, for renaming with `tk project rename`. A config entry matched by path that is not registered with the central store is held to the rule like a derived name, and the registration replaces it. A name differing only in case from a registered project is refused, naming that project, since on a case-insensitive filesystem the two would share one store directory.
 
 The sections below cover each area in depth. The verify policy — where commands run, `verify_allow`, `verify_timeout` and the MCP tool's narrower `dir` — is in [docs/verify.md](docs/verify.md).
 
@@ -327,7 +329,9 @@ The fragment check is anchored at the *tail* of a section, not a search for the 
 
 `tk audit` also reports every ticket whose file still stores a legacy `## Review Log` section, as `legacy-review-log` with the size of the section in bytes. v7 retired the review system and the parser has stripped that section out of the body on every read since, so the section survives only until something writes the ticket — a status change, a priority cycle, an added note — and until then a ticket's Review Log either exists or does not depending on whether anyone happened to touch it. Nothing is migrated and no file is rewritten: the audit lists what is still there, so clearing them is a decision taken once over a known set, and a write that drops one now warns, naming the ticket and the byte count. The content stays recoverable from the store's git history either way.
 
-`tk audit` prints all of that as a summary: one line per cause, each carrying that cause's count and the command that lists its tickets — `epic-has-parent`, `parent-missing`, `parent-cycle`, `parent-not-epic`, `parent-cross-project`, `stored-closed`, `stale-status`, `envelope-fragment`, `empty-acceptance`, `two-markers`, `legacy-review-log`, `unreadable`, `foreign-namespace`. The listings can run to hundreds of lines on a real store, which pushed the classes with the fewest findings, and the most to act on, off the top of the terminal, so each is reached on its own: `tk audit <cause>` prints that one cause's listing in full, uncapped, and nothing else. An unrecognised name is refused and exits non-zero, naming the valid ones. `--json` is unaffected by the argument and returns the whole report in either form, and a file that could not be read still exits non-zero in either.
+`tk audit` also reports every project this machine's config registers under a name outside the project name rule (see [Usage](#usage)), as `project-name`, and in `--json` as `project_names`, each with `project` and a `detail` naming the rule and the remedy, a rename with `tk project rename`. Such a project still loads and works; `tk init` would refuse its name now, and weft cannot run it. The finding leaves the exit code alone.
+
+`tk audit` prints all of that as a summary: one line per cause, each carrying that cause's count and the command that lists its tickets — `epic-has-parent`, `parent-missing`, `parent-cycle`, `parent-not-epic`, `parent-cross-project`, `stored-closed`, `stale-status`, `envelope-fragment`, `empty-acceptance`, `two-markers`, `legacy-review-log`, `unreadable`, `foreign-namespace`, `project-name`. The listings can run to hundreds of lines on a real store, which pushed the classes with the fewest findings, and the most to act on, off the top of the terminal, so each is reached on its own: `tk audit <cause>` prints that one cause's listing in full, uncapped, and nothing else. An unrecognised name is refused and exits non-zero, naming the valid ones. `--json` is unaffected by the argument and returns the whole report in either form, and a file that could not be read still exits non-zero in either.
 
 ### Verifiable Acceptance Criteria
 

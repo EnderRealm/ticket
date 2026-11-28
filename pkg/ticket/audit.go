@@ -1,6 +1,11 @@
 package ticket
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+
+	"github.com/EnderRealm/ticket/v8/internal/project"
+)
 
 // Findings is what an audit says about one ticket: the way its parent breaks
 // the one-level hierarchy, the difference between the status its file stores
@@ -415,6 +420,40 @@ type AuditReport struct {
 	Content      []ContentIssue    `json:"content"`
 	Skipped      []ProjectSkip     `json:"skipped,omitempty"`
 	SkippedFiles []FileSkip        `json:"skipped_files,omitempty"`
+	// ProjectNames is filled from the machine's config by the caller, not by
+	// Audit: the store holds no registrations, and reading the config here would
+	// read the owner's own config under any store a caller audits.
+	ProjectNames []ProjectNameIssue `json:"project_names"`
+}
+
+// ProjectNameOutsideGrammar is the audit cause for a project registered under a
+// name outside project.NamePattern.
+const ProjectNameOutsideGrammar = "project-name"
+
+// ProjectNameIssue is a project the config registers under a name outside
+// project.NamePattern. Registering one is refused now, but a name registered
+// before the rule keeps loading and working, so this is where it shows.
+type ProjectNameIssue struct {
+	Project string `json:"project"`
+	Detail  string `json:"detail"`
+}
+
+// ProjectNameIssues reports every project cfg registers with the central store
+// under a name outside project.NamePattern, sorted by name. Root is not a
+// registration, and a config entry binding it is the inventory's finding.
+func ProjectNameIssues(cfg project.Config) []ProjectNameIssue {
+	var issues []ProjectNameIssue
+	for name := range cfg.Projects {
+		if project.IsRoot(name) || !project.CentralRegistered(cfg, name) || project.RegistrableName(name) {
+			continue
+		}
+		issues = append(issues, ProjectNameIssue{
+			Project: name,
+			Detail:  fmt.Sprintf("registered outside the rule: %s — rename it with `tk project rename`", project.NameRule),
+		})
+	}
+	sort.Slice(issues, func(i, j int) bool { return issues[i].Project < issues[j].Project })
+	return issues
 }
 
 // Audit reports every ticket whose parent breaks the one-level hierarchy, so a

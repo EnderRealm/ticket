@@ -22,7 +22,16 @@ var initCmd = &cobra.Command{
 	Short: "Initialize ticket storage for this project",
 	Long: `Initialize tk and register this repo as a project, setting up the central
 store first if it is not configured. A .tickets/ directory in the repo is
-imported through the validating store boundary.`,
+imported through the validating store boundary.
+
+A project name is registered only if it is lowercase letters, digits and
+hyphens, starting with a letter or digit (^[a-z0-9][a-z0-9-]*$). A name
+derived from the git remote or the directory is lowercased when that alone
+makes it valid, saying so on stderr; otherwise, and for a --project that breaks
+the rule, init refuses and writes nothing. A name the central store already
+registers is joined as it stands, even outside the rule, and a name differing
+only in case from a registered one is refused; tk audit reports names outside
+the rule for renaming.`,
 	RunE: runInit,
 }
 
@@ -45,9 +54,11 @@ func runInit(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// If central store isn't configured, set it up now.
-	centralRoot, err := project.CentralStoreRoot()
-	if err != nil {
+	// If central store isn't configured, choose one now. It is saved only once
+	// the name has passed, so a refused name leaves no trace.
+	centralRoot, rootErr := project.CentralStoreRoot()
+	firstTime := rootErr != nil
+	if firstTime {
 		// Not configured yet — need a central root path.
 		if centralRootFlag != "" {
 			centralRoot = centralRootFlag
@@ -79,13 +90,10 @@ func runInit(cmd *cobra.Command, args []string) error {
 		}
 		centralRoot = abs
 
-		// Persist the central root into config.
-		cfg.CentralRoot = centralRoot
-		if err := project.Save(cfg); err != nil {
-			return err
-		}
-		// Reload config after saving central root.
-		cfg, err = project.Load()
+		// The registrations the name is checked against, and the ones the save
+		// below must carry over, are in that root's shared config, which Load
+		// cannot reach until the root is saved.
+		cfg, err = project.LoadFor(centralRoot)
 		if err != nil {
 			return err
 		}
@@ -101,7 +109,7 @@ func runInit(cmd *cobra.Command, args []string) error {
 
 	copyLocalToCentral := hasLocalTickets
 
-	projectName, _ := project.ResolveName(cfg, repoPath, projectFlag)
+	projectName, source := project.ResolveName(cfg, repoPath, projectFlag)
 	if projectName == "" {
 		return fmt.Errorf("failed to resolve project name")
 	}
@@ -110,6 +118,50 @@ func runInit(cmd *cobra.Command, args []string) error {
 	// then collide with the catalogued Root at activation.
 	if project.IsRoot(projectName) {
 		return project.ErrRootBinding
+	}
+	// A name the central store already registers is joined as it stands, as it
+	// was before the rule: lowercasing it would register a second namespace on
+	// the same directory of a case-insensitive filesystem. An explicit --project
+	// is held to the rule regardless, and so is a config entry matched by path
+	// that is not registered, since init registering it is new.
+	//
+	// renamedFrom is that unregistered entry's key when it is lowercased: the
+	// registration replaces the entry rather than standing beside it, because two
+	// entries on one path leave which of them the checkout resolves to up to
+	// map order.
+	renamedFrom := ""
+	if source == project.SourceFlag || !project.CentralRegistered(cfg, projectName) {
+		if !project.RegistrableName(projectName) {
+			if source == project.SourceFlag {
+				return fmt.Errorf("--project %q cannot be registered: %s", projectName, project.NameRule)
+			}
+			lowered := strings.ToLower(projectName)
+			if !project.RegistrableName(lowered) {
+				return fmt.Errorf("project name %q (from %s) cannot be registered, even lowercased: %s — pass --project with a name that follows it", projectName, source, project.NameRule)
+			}
+			fmt.Fprintf(os.Stderr, "tk: project name %q (from %s) lowercased to %q: %s\n", projectName, source, lowered, project.NameRule)
+			if source == project.SourceConfig {
+				renamedFrom = projectName
+			}
+			projectName = lowered
+		}
+		for name := range cfg.Projects {
+			if name != projectName && strings.EqualFold(name, projectName) && project.CentralRegistered(cfg, name) {
+				return fmt.Errorf("project name %q differs only in case from the registered project %q, so the two would share one store directory: rename %q with `tk project rename`, then run `tk init` again", projectName, name, name)
+			}
+		}
+	}
+
+	if firstTime {
+		// Persist the central root into config.
+		if err := project.Save(cfg); err != nil {
+			return err
+		}
+		// Reload config after saving central root.
+		cfg, err = project.Load()
+		if err != nil {
+			return err
+		}
 	}
 
 	registeredAt := time.Now().UTC().Format(time.RFC3339)
@@ -127,7 +179,11 @@ func runInit(cmd *cobra.Command, args []string) error {
 	verifyTimeout := ""
 	autoLink := true
 	autoClose := true
-	if existing, ok := cfg.Projects[projectName]; ok {
+	existing, ok := cfg.Projects[projectName]
+	if !ok && renamedFrom != "" {
+		existing, ok = cfg.Projects[renamedFrom]
+	}
+	if ok {
 		if existing.RegisteredAt != "" {
 			registeredAt = existing.RegisteredAt
 		}
@@ -172,6 +228,9 @@ func runInit(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if renamedFrom != "" {
+		delete(cfg.Projects, renamedFrom)
+	}
 	// Journaling on by registration: the `[ticket-id]` commit discipline exists
 	// for the watcher, and the commit journal is the only commit→ticket trail
 	// there is. Registering with both flags off made every store's journal inert

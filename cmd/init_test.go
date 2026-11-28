@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -941,5 +943,282 @@ func runGit(t *testing.T, dir string, args ...string) {
 	out, err := execCommand("git", allArgs...)
 	if err != nil {
 		t.Fatalf("git %v: %v (%s)", args, err, out)
+	}
+}
+
+// initIn runs `tk init --yes` from dir with the given --project, and returns
+// what it printed on stderr and the error it ended with.
+func initIn(t *testing.T, dir, projectName string) (string, error) {
+	t.Helper()
+	oldDir, _ := os.Getwd()
+	os.Chdir(dir)
+	defer os.Chdir(oldDir)
+
+	initCmd.Flags().Set("yes", "true")
+	initCmd.Flags().Set("project", projectName)
+	defer func() {
+		initCmd.Flags().Set("yes", "false")
+		initCmd.Flags().Set("project", "")
+	}()
+
+	oldStderr := os.Stderr
+	r, w, _ := os.Pipe()
+	os.Stderr = w
+	err := runInit(initCmd, nil)
+	w.Close()
+	os.Stderr = oldStderr
+	stderr, _ := io.ReadAll(r)
+	return string(stderr), err
+}
+
+// gitRepo makes a git repository at dir, with origin set to remote when it is
+// not empty.
+func gitRepo(t *testing.T, dir, remote string) {
+	t.Helper()
+	os.MkdirAll(dir, 0o755)
+	runGit(t, dir, "init")
+	runGit(t, dir, "config", "user.email", "test@test.com")
+	runGit(t, dir, "config", "user.name", "test")
+	if remote != "" {
+		runGit(t, dir, "remote", "add", "origin", remote)
+	}
+}
+
+func TestInitLowercasesADerivedNameOutsideTheRule(t *testing.T) {
+	for _, tc := range []struct {
+		name, dir, remote string
+	}{
+		{"git remote", "checkout", "git@github.com:someone/NextBoard.git"},
+		{"directory basename", "NextBoard", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := setupTestHome(t)
+			centralRoot := filepath.Join(home, "central")
+			os.MkdirAll(centralRoot, 0o755)
+			project.Save(project.Config{CentralRoot: centralRoot, Projects: map[string]project.ProjectConfig{}})
+			repo := filepath.Join(home, tc.dir)
+			gitRepo(t, repo, tc.remote)
+
+			stderr, err := initIn(t, repo, "")
+			if err != nil {
+				t.Fatalf("runInit: %v", err)
+			}
+			if !contains(stderr, `"NextBoard"`) || !contains(stderr, `lowercased to "nextboard"`) {
+				t.Errorf("stderr should say the name was lowercased, got %q", stderr)
+			}
+			cfg, err := project.Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if !project.CentralRegistered(cfg, "nextboard") {
+				t.Errorf("nextboard not registered: %+v", cfg.Projects)
+			}
+			if _, ok := cfg.Projects["NextBoard"]; ok {
+				t.Errorf("the mixed-case name was registered too: %+v", cfg.Projects)
+			}
+		})
+	}
+}
+
+func TestInitRefusesANameOutsideTheRule(t *testing.T) {
+	for _, tc := range []struct {
+		name, dir, remote, flag string
+	}{
+		{"derived, still invalid lowercased", "checkout", "git@github.com:someone/Next_Board.git", ""},
+		{"explicit --project", "checkout", "", "NextBoard"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// First-time setup, so the central root's own save is among the
+			// writes a refusal has to come before.
+			home := setupTestHome(t)
+			centralRoot := filepath.Join(home, "central")
+			repo := filepath.Join(home, tc.dir)
+			gitRepo(t, repo, tc.remote)
+			initCmd.Flags().Set("central-root", centralRoot)
+			defer initCmd.Flags().Set("central-root", "")
+
+			_, err := initIn(t, repo, tc.flag)
+			if err == nil || !contains(err.Error(), project.NamePattern) {
+				t.Fatalf("runInit = %v, want a refusal naming the rule", err)
+			}
+			localConfig, _ := project.ConfigPath()
+			if _, err := os.Stat(localConfig); !os.IsNotExist(err) {
+				t.Errorf("refused init wrote %s (stat err: %v)", localConfig, err)
+			}
+			if _, err := os.Stat(centralRoot); !os.IsNotExist(err) {
+				t.Errorf("refused init wrote the central root %s (stat err: %v)", centralRoot, err)
+			}
+		})
+	}
+}
+
+// A name registered before the rule keeps working: the config loads, the
+// project's tickets read and write, and re-running init in its checkout keeps
+// the name rather than registering a lowercase twin on the same directory.
+func TestANameRegisteredOutsideTheRuleStillWorks(t *testing.T) {
+	home := setupTestHome(t)
+	centralRoot := filepath.Join(home, "central")
+	repo := filepath.Join(home, "NextBoard")
+	gitRepo(t, repo, "")
+	if err := project.Save(project.Config{CentralRoot: centralRoot, Projects: map[string]project.ProjectConfig{
+		"NextBoard": {Path: repo, Store: "central", AutoLink: true, AutoClose: true},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(centralRoot, "tickets", "NextBoard"), 0o755)
+
+	cfg, err := project.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !project.CentralRegistered(cfg, "NextBoard") {
+		t.Fatalf("NextBoard not registered after load: %+v", cfg.Projects)
+	}
+
+	dir, name, err := resolveFor(t, repo)
+	if err != nil || name != "NextBoard" {
+		t.Fatalf("resolve = (%q, %q, %v), want the NextBoard store", dir, name, err)
+	}
+	store := ticket.NewProjectFileStore(dir, name)
+	mkCentral(t, store, "nb-1111", ticket.TypeFeature, ticket.StatusReady, "")
+	if _, err := ticket.NewMultiStore(filepath.Join(centralRoot, "tickets")).Get("NextBoard/nb-1111"); err != nil {
+		t.Fatalf("read back NextBoard/nb-1111 across the store: %v", err)
+	}
+	got, err := store.Get("nb-1111")
+	if err != nil {
+		t.Fatalf("read back nb-1111: %v", err)
+	}
+	got.Status = ticket.StatusOpen
+	if err := store.Update(got); err != nil {
+		t.Fatalf("write nb-1111: %v", err)
+	}
+	if got, err := store.Get("nb-1111"); err != nil || got.Status != ticket.StatusOpen {
+		t.Errorf("nb-1111 after update = %+v, %v; want status open", got, err)
+	}
+
+	stderr, err := initIn(t, repo, "")
+	if err != nil {
+		t.Fatalf("re-running init in the NextBoard checkout: %v", err)
+	}
+	if stderr != "" {
+		t.Errorf("re-run printed %q on stderr, want nothing", stderr)
+	}
+	cfg, err = project.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, ok := cfg.Projects["nextboard"]; ok || !project.CentralRegistered(cfg, "NextBoard") {
+		t.Errorf("re-run changed the registration: %+v", cfg.Projects)
+	}
+}
+
+// A name the central store registers outside the rule is joined by the derived
+// name that matches it exactly, as before the rule — from a checkout this
+// machine never registered, and from first-time setup against that store —
+// rather than lowercased into a second namespace on the same directory.
+func TestInitJoinsARegistrationOutsideTheRuleByItsDerivedName(t *testing.T) {
+	shared := []byte("projects:\n    NextBoard:\n        store: central\n        auto_link: true\n        auto_close: true\n")
+	for _, firstTime := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first-time setup %t", firstTime), func(t *testing.T) {
+			home := setupTestHome(t)
+			centralRoot := filepath.Join(home, "central")
+			os.MkdirAll(centralRoot, 0o755)
+			if firstTime {
+				initCmd.Flags().Set("central-root", centralRoot)
+				defer initCmd.Flags().Set("central-root", "")
+			} else {
+				project.Save(project.Config{CentralRoot: centralRoot, Projects: map[string]project.ProjectConfig{}})
+			}
+			if err := os.WriteFile(filepath.Join(centralRoot, "config.yaml"), shared, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			repo := filepath.Join(home, "checkout")
+			gitRepo(t, repo, "git@github.com:someone/NextBoard.git")
+
+			stderr, err := initIn(t, repo, "")
+			if err != nil {
+				t.Fatalf("runInit: %v", err)
+			}
+			if stderr != "" {
+				t.Errorf("joining printed %q on stderr, want nothing", stderr)
+			}
+			cfg, err := project.Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if _, ok := cfg.Projects["nextboard"]; ok {
+				t.Errorf("init registered a lowercase twin: %+v", cfg.Projects)
+			}
+			p := cfg.Projects["NextBoard"]
+			if !project.CentralRegistered(cfg, "NextBoard") || p.Path != project.DetectProjectPath(repo) {
+				t.Errorf("NextBoard = %+v, want it registered at this checkout", p)
+			}
+		})
+	}
+}
+
+// A name that would register beside a project differing from it only in case
+// is refused, naming that project and the rename: the two would share one
+// store directory on a case-insensitive filesystem.
+func TestInitRefusesANameDifferingOnlyInCaseFromARegistration(t *testing.T) {
+	for _, tc := range []struct{ name, remote, flag string }{
+		{"derived", "git@github.com:someone/Nextboard.git", ""},
+		{"explicit --project", "", "nextboard"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := setupTestHome(t)
+			centralRoot := filepath.Join(home, "central")
+			os.MkdirAll(centralRoot, 0o755)
+			project.Save(project.Config{CentralRoot: centralRoot, Projects: map[string]project.ProjectConfig{
+				"NextBoard": {Path: filepath.Join(home, "elsewhere"), Store: "central"},
+			}})
+			repo := filepath.Join(home, "checkout")
+			gitRepo(t, repo, tc.remote)
+
+			_, err := initIn(t, repo, tc.flag)
+			if err == nil || !contains(err.Error(), `"NextBoard"`) || !contains(err.Error(), "tk project rename") {
+				t.Fatalf("runInit = %v, want a refusal naming NextBoard and the rename", err)
+			}
+			cfg, err := project.Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if _, ok := cfg.Projects["nextboard"]; ok {
+				t.Errorf("refused init registered nextboard: %+v", cfg.Projects)
+			}
+		})
+	}
+}
+
+// A config entry matched by path but never registered with the central store
+// is a new registration, so its name is held to the rule like a derived one;
+// the registration replaces the entry, carrying what init does not own.
+func TestInitLowercasesAnUnregisteredEntryMatchedByPath(t *testing.T) {
+	home := setupTestHome(t)
+	centralRoot := filepath.Join(home, "central")
+	os.MkdirAll(centralRoot, 0o755)
+	repo := filepath.Join(home, "checkout")
+	gitRepo(t, repo, "")
+	project.Save(project.Config{CentralRoot: centralRoot, Projects: map[string]project.ProjectConfig{
+		"NextBoard": {Path: repo, VerifyTimeout: "300s"},
+	}})
+
+	stderr, err := initIn(t, repo, "")
+	if err != nil {
+		t.Fatalf("runInit: %v", err)
+	}
+	if !contains(stderr, `lowercased to "nextboard"`) {
+		t.Errorf("stderr should say the name was lowercased, got %q", stderr)
+	}
+	cfg, err := project.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, ok := cfg.Projects["NextBoard"]; ok {
+		t.Errorf("the unregistered entry was left beside its registration: %+v", cfg.Projects)
+	}
+	p := cfg.Projects["nextboard"]
+	if !project.CentralRegistered(cfg, "nextboard") || p.VerifyTimeout != "300s" {
+		t.Errorf("nextboard = %+v, want registered with verify_timeout carried over", p)
 	}
 }
