@@ -280,10 +280,16 @@ func (m *MultiStore) projects() ([]string, error) {
 // directory half of every path this store reaches, and it arrives from the
 // prefix of a ticket ID that tk did not necessarily write — so a name that
 // traverses out of rootDir is rejected here, the same way ticketFile rejects a
-// traversing ID for the filename half.
+// traversing ID for the filename half. lstatProjectDir bounds the directory
+// itself, so a prefix spelled differently from the namespace's directory — an
+// old name after a case-only rename — does not reach it on a filesystem that
+// folds case.
 func (m *MultiStore) storeFor(proj string) (*FileStore, error) {
 	if !project.ValidName(proj) {
 		return nil, fmt.Errorf("invalid project %q in %s: %s", proj, m.rootDir, bareNameHint)
+	}
+	if _, err := lstatProjectDir(m.rootDir, proj); err != nil {
+		return nil, err
 	}
 	store := NewProjectFileStore(filepath.Join(m.rootDir, proj), proj)
 	// The attribution follows the write down to the store that performs it,

@@ -365,6 +365,24 @@ func CentralRegistered(cfg Config, name string) bool {
 	return ok && p.Store == "central"
 }
 
+// RegisteredCaseTwin returns a registered project whose name differs from name
+// only in case, or "" for none. On a case-insensitive filesystem the two would
+// share one store directory while reading as two namespaces everywhere else, so
+// registering or renaming to name is refused while one stands.
+func RegisteredCaseTwin(cfg Config, name string) string {
+	var twins []string
+	for other := range cfg.Projects {
+		if other != name && strings.EqualFold(other, name) && CentralRegistered(cfg, other) {
+			twins = append(twins, other)
+		}
+	}
+	if len(twins) == 0 {
+		return ""
+	}
+	slices.Sort(twins)
+	return twins[0]
+}
+
 // IsConfigured returns true if ~/.ticket/config.yaml exists and has central_root
 // set, or if TK_STORE_ROOT is set — an override is configuration in itself, so an
 // isolated run needs no local config file at all.

@@ -172,6 +172,7 @@ Verification & Landing:
 
 Setup, Server & Journal:
   init                   Register a project named ^[a-z0-9][a-z0-9-]*$
+  project rename <o> <n> Rename a project, its directory and every reference
   status                 System status and project overview
   sync                   Sync ticket changes to git
   serve                  Start MCP server on stdio
@@ -183,7 +184,6 @@ Global flags:
   --project <ns>         Operate on a central-store namespace (_root for ideas)
   --repo <name|path>     Operate on a registered project or repo
   --json                 JSON output
-
 Statuses: backlog -> ready -> open -> testing -> done; closed = won't fix.
 testing = landed, waiting on a person's test; its dependents are not blocked.
 An epic's status is derived from its children; see tk edit --help.
@@ -191,6 +191,10 @@ An epic's status is derived from its children; see tk edit --help.
 ```
 
 A project name is registered only if it matches `^[a-z0-9][a-z0-9-]*$`, the grammar the weft-service/v2 contract carries; `_root` is the one reserved exception and is never registered as a project. `tk init` lowercases a name it derived from the git remote or the directory when that alone makes it valid, and says so on stderr; it refuses a derived name that still breaks the rule, and a `--project` that breaks it, naming the rule and writing nothing. A name the central store already registers is joined as it stands, even outside the rule — from a re-run, another checkout or another machine, first-time setup included — so the config still loads, the project's tickets still read and write, and no lowercase twin is registered on the same directory; `tk audit` reports the name as the `project-name` cause, for renaming with `tk project rename`. A config entry matched by path that is not registered with the central store is held to the rule like a derived name, and the registration replaces it. A name differing only in case from a registered project is refused, naming that project, since on a case-insensitive filesystem the two would share one store directory.
+
+`tk project rename <old> <new>` renames a registered project: its store directory `<central_root>/tickets/<old>/`, its key in the shared config and this machine's local config (`path` and `verify_timeout` move with it), its catalog entry, and every qualified `<old>/<id>` reference in any ticket's `deps`, `links`, `parent`, `dep-cargo` keys and `implementation` field. Bare IDs and prose — descriptions and notes — are left as written, and every ticket keeps its bare ID and its content. It is one write under the store lock, so every reader sees either the old name or the new one, and afterwards `<old>/<id>` resolves nowhere, even on a filesystem where the old directory path still reaches the new directory. It refuses, changing nothing, when `<new>` breaks the name rule, is already registered, already has a store directory or catalog entry, or differs only in case from another registered project; when `<old>` is not registered; and when the store cannot be read whole. A rename that only changes case (`NextBoard` to `nextboard`) is allowed. It prints every ticket it rewrote, with the fields, and every file it moved or wrote. In a git store a case-only rename also commits the directory move — git on a case-insensitive filesystem cannot stage it from the working tree — and the next `tk sync` commits the rest and pushes.
+
+A second machine picks up a rename made on another one by running `tk sync`, then the same `tk project rename <old> <new>`. That is the one case where a registered `<new>` is not refused: when the shared store already carries the rename — `<new>` registered with a store directory, `<old>` neither registered nor catalogued — and this machine's local config still keys its entry by `<old>`, only that entry moves to `<new>`, keeping this machine's path, and the directory's spelling on disk is corrected if the pull left the old one. Any other state short of that is refused as an ordinary rename would be.
 
 The sections below cover each area in depth. The verify policy — where commands run, `verify_allow`, `verify_timeout` and the MCP tool's narrower `dir` — is in [docs/verify.md](docs/verify.md).
 

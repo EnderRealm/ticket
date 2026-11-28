@@ -145,10 +145,8 @@ func runInit(cmd *cobra.Command, args []string) error {
 			}
 			projectName = lowered
 		}
-		for name := range cfg.Projects {
-			if name != projectName && strings.EqualFold(name, projectName) && project.CentralRegistered(cfg, name) {
-				return fmt.Errorf("project name %q differs only in case from the registered project %q, so the two would share one store directory: rename %q with `tk project rename`, then run `tk init` again", projectName, name, name)
-			}
+		if name := project.RegisteredCaseTwin(cfg, projectName); name != "" {
+			return fmt.Errorf("project name %q differs only in case from the registered project %q, so the two would share one store directory: rename %q with `tk project rename`, then run `tk init` again", projectName, name, name)
 		}
 	}
 

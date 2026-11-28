@@ -296,10 +296,30 @@ func writeActivatedCatalog(centralRoot string, add []ActivatedNamespace, feature
 		}
 	}
 
+	return replaceCatalog(centralRoot, &doc, "activation", func(written *Catalog) error {
+		for _, ns := range add {
+			if entry, ok := written.entry(ns.Name); !ok || entry.Kind != ns.Kind {
+				return fmt.Errorf("activation would write a catalog without %s as %s", ns.Name, ns.Kind)
+			}
+		}
+		for _, f := range features {
+			if !written.Requires(f) {
+				return fmt.Errorf("activation would write a catalog that does not require %s", f)
+			}
+		}
+		return nil
+	})
+}
+
+// replaceCatalog encodes an edited catalog node tree, parses the result by the
+// rules LoadCatalog applies, hands it to check, and only then replaces the
+// file atomically. what names the writer in the refusal an invalid result is.
+func replaceCatalog(centralRoot string, doc *yaml.Node, what string, check func(*Catalog) error) error {
+	path := CatalogPath(centralRoot)
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err := enc.Encode(&doc); err != nil {
+	if err := enc.Encode(doc); err != nil {
 		return fmt.Errorf("encoding catalog %s: %w", path, err)
 	}
 	if err := enc.Close(); err != nil {
@@ -307,17 +327,10 @@ func writeActivatedCatalog(centralRoot string, add []ActivatedNamespace, feature
 	}
 	written, err := parseCatalog(path, buf.Bytes())
 	if err != nil {
-		return fmt.Errorf("activation would write an invalid catalog: %w", err)
+		return fmt.Errorf("%s would write an invalid catalog: %w", what, err)
 	}
-	for _, ns := range add {
-		if entry, ok := written.entry(ns.Name); !ok || entry.Kind != ns.Kind {
-			return fmt.Errorf("activation would write a catalog without %s as %s", ns.Name, ns.Kind)
-		}
-	}
-	for _, f := range features {
-		if !written.Requires(f) {
-			return fmt.Errorf("activation would write a catalog that does not require %s", f)
-		}
+	if err := check(written); err != nil {
+		return err
 	}
 
 	tmp, err := createWriteTemp(centralRoot, 0o644)

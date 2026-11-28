@@ -65,6 +65,7 @@ Verification & Landing:
 
 Setup, Server & Journal:
   init                   Register a project named ^[a-z0-9][a-z0-9-]*$
+  project rename <o> <n> Rename a project, its directory and every reference
   status                 System status and project overview
   sync                   Sync ticket changes to git
   serve                  Start MCP server on stdio
@@ -76,7 +77,6 @@ Global flags:
   --project <ns>         Operate on a central-store namespace (_root for ideas)
   --repo <name|path>     Operate on a registered project or repo
   --json                 JSON output
-
 Statuses: backlog -> ready -> open -> testing -> done; closed = won't fix.
 testing = landed, waiting on a person's test; its dependents are not blocked.
 An epic's status is derived from its children; see tk edit --help.
