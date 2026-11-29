@@ -75,9 +75,11 @@ func (a *Activation) Changed() bool {
 // feature would silently make that ticket the foreign epic's child.
 //
 // The writes are ordered so a failure part-way leaves a store a re-run
-// completes: the catalog entries first — Root's among them, so its directory
-// is never an uncatalogued collision — then the markers, and the features
-// last, so a store is never activated without its namespaces materialised.
+// completes: the missing directories of every namespace but Root first, so
+// none is ever catalogued without one, which a re-run refuses; then the
+// catalog entries — Root's among them, so its directory is never an
+// uncatalogued collision — then the markers, and the features last, so a
+// store is never activated without its namespaces materialised.
 // Re-running an activated store writes nothing.
 func Activate(centralRoot string, cfg project.Config, features []string, dryRun bool) (*Activation, error) {
 	if len(features) == 0 {
@@ -262,6 +264,14 @@ func legacyForeignParents(centralRoot string) []string {
 
 // applyActivation writes a planned activation in the order Activate describes.
 func applyActivation(act *Activation) error {
+	for _, name := range act.Markers {
+		if project.IsRoot(name) {
+			continue
+		}
+		if _, err := makeNamespaceDir(act.CentralRoot, name); err != nil {
+			return fmt.Errorf("creating the directory of namespace %q: %w", name, err)
+		}
+	}
 	if len(act.Catalogued) > 0 {
 		if err := writeActivatedCatalog(act.CentralRoot, act.Catalogued, nil); err != nil {
 			return err

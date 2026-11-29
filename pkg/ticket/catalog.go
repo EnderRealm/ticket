@@ -457,15 +457,8 @@ func sortedKeys(set map[string]bool) []string {
 // the destination rather than writing through it, where os.WriteFile would
 // have truncated whatever the link pointed at.
 func WriteNamespaceMarker(centralRoot, name string) error {
-	if !project.ValidName(name) {
-		return fmt.Errorf("invalid namespace name %q", name)
-	}
-	ticketsDir := filepath.Join(centralRoot, ticketsDirName)
-	if _, err := lstatProjectDir(ticketsDir, name); err != nil {
-		return err
-	}
-	dir := filepath.Join(ticketsDir, name)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	dir, err := makeNamespaceDir(centralRoot, name)
+	if err != nil {
 		return err
 	}
 	path := filepath.Join(dir, NamespaceMarker)
@@ -495,6 +488,23 @@ func WriteNamespaceMarker(centralRoot, name string) error {
 		return err
 	}
 	return nil
+}
+
+// makeNamespaceDir creates a namespace directory if it is missing, through
+// lstatProjectDir for the reason WriteNamespaceMarker gives, and returns it.
+func makeNamespaceDir(centralRoot, name string) (string, error) {
+	if !project.ValidName(name) {
+		return "", fmt.Errorf("invalid namespace name %q", name)
+	}
+	ticketsDir := filepath.Join(centralRoot, ticketsDirName)
+	if _, err := lstatProjectDir(ticketsDir, name); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(ticketsDir, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 // PreflightActivation reports what would stop activation from reserving _root

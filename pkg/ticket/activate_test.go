@@ -102,3 +102,54 @@ func TestActivatedCatalogWriterRefusesALinkedCatalog(t *testing.T) {
 		t.Errorf("link target changed: %q", got)
 	}
 }
+
+// TestActivateReRunCompletesAfterAFailedMarkerWrite: a marker write that fails
+// once the catalog entries are written leaves a store the re-run completes,
+// even with a registered namespace whose directory activation itself creates.
+// The failing marker is old's, in a directory this uid cannot write; proj sorts
+// after it, so its marker is never reached on the first run.
+func TestActivateReRunCompletesAfterAFailedMarkerWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes every directory")
+	}
+	root := catalogRoot(t)
+	old := mkNamespaceDir(t, root, "old")
+	cfg := registered(root, "proj")
+	if err := os.Chmod(old, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(old, 0o755) })
+
+	if _, err := Activate(root, cfg, nil, false); err == nil || !strings.Contains(err.Error(), `marker for "old"`) {
+		t.Fatalf("first activation = %v, want the old marker write to fail", err)
+	}
+	if cat, err := LoadCatalog(root); err != nil || cat == nil || len(cat.RequiredFeatures) != 0 {
+		t.Fatalf("after the failed marker write: catalog %+v, %v; want entries written and no feature required", cat, err)
+	}
+
+	if err := os.Chmod(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Activate(root, cfg, nil, false); err != nil {
+		t.Fatalf("re-run: %v", err)
+	}
+	cat, err := LoadCatalog(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cat.RootActivated() || !cat.CrossProjectParentsActivated() {
+		t.Errorf("required features = %v", cat.RequiredFeatures)
+	}
+	for ns, kind := range map[string]NamespaceKind{project.RootNamespace: KindRoot, "proj": KindProject, "old": KindLegacy} {
+		if cat.Namespaces[ns].Kind != kind {
+			t.Errorf("%s catalogued as %q, want %q", ns, cat.Namespaces[ns].Kind, kind)
+		}
+		if !markerExists(filepath.Join(root, "tickets", ns)) {
+			t.Errorf("%s has no %s marker", ns, NamespaceMarker)
+		}
+	}
+	inv, err := ReadInventory(root, cfg)
+	if err != nil || !inv.Complete {
+		t.Errorf("inventory after re-run: complete = %v, err = %v, %q", inv.Complete, err, inv.Diagnostics)
+	}
+}
