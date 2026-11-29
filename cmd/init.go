@@ -31,7 +31,12 @@ makes it valid, saying so on stderr; otherwise, and for a --project that breaks
 the rule, init refuses and writes nothing. A name the central store already
 registers is joined as it stands, even outside the rule, and a name differing
 only in case from a registered one is refused; tk audit reports names outside
-the rule for renaming.`,
+the rule for renaming.
+
+In a store whose catalog.yaml requires a feature (one tk activate has run on),
+init also catalogues the project as kind project, unless the catalog already
+lists it, and writes its tickets/<project>/.namespace marker, so the store stays
+activated. A store with no catalog is left for tk activate to catalogue.`,
 	RunE: runInit,
 }
 
@@ -246,6 +251,11 @@ func runInit(cmd *cobra.Command, args []string) error {
 	})
 	if err := project.Save(cfg); err != nil {
 		return err
+	}
+	// After the registration is saved, so a refusal here leaves a registered
+	// project that a re-run of init catalogues.
+	if err := ticket.CatalogueRegistered(centralRoot, projectName); err != nil {
+		return fmt.Errorf("project %q is registered but not catalogued: %w — repair it and run `tk init` again", projectName, err)
 	}
 
 	fmt.Println()

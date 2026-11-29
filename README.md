@@ -114,6 +114,8 @@ In either case `tk init` in that repo imports the tickets into the central store
 
 Running `tk init` in a repo that is already registered registers it again, which is more than the import: the project's path becomes that repo's git top level. The project's other settings are kept — `auto_link` and `auto_close` stay as they were, so a journaling opt-out survives the re-run, and so do `auto_retrospect`, `verify_timeout` and the registration date.
 
+In a store that has been activated — its `catalog.yaml` requires a feature — `tk init` also catalogues the project as kind `project`, unless the catalog already lists it (an existing entry keeps its kind), and writes its `.namespace` marker, under the store lock, so `tk activate --dry-run` still reports the store already activated. A re-run catalogues a registered project an earlier tk left out. A store with no catalog is left for `tk activate`.
+
 ## Agent Setup
 
 Add this line to your `CLAUDE.md` or `AGENTS.md`:

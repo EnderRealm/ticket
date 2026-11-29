@@ -1222,3 +1222,50 @@ func TestInitLowercasesAnUnregisteredEntryMatchedByPath(t *testing.T) {
 		t.Errorf("nextboard = %+v, want registered with verify_timeout carried over", p)
 	}
 }
+
+// A project registered after the store was activated is catalogued as a project
+// and marked in the same init, so the store stays activated rather than drifting
+// from its inventory until someone re-runs `tk activate`.
+func TestInitInActivatedStoreCataloguesAndMarksTheNamespace(t *testing.T) {
+	home := setupTestHome(t)
+	centralRoot := filepath.Join(home, "central")
+	os.MkdirAll(centralRoot, 0o755)
+	project.Save(project.Config{CentralRoot: centralRoot, Projects: map[string]project.ProjectConfig{}})
+
+	first := filepath.Join(home, "first")
+	gitRepo(t, first, "")
+	if _, err := initIn(t, first, "first"); err != nil {
+		t.Fatalf("init first: %v", err)
+	}
+	// Before activation init writes no catalog: that is activation's to write.
+	if _, err := os.Stat(ticket.CatalogPath(centralRoot)); !os.IsNotExist(err) {
+		t.Fatalf("init in a preactivation store wrote %s (stat: %v)", ticket.CatalogPath(centralRoot), err)
+	}
+	if _, err := runActivateWith(t); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+
+	late := filepath.Join(home, "late")
+	gitRepo(t, late, "")
+	if _, err := initIn(t, late, "late"); err != nil {
+		t.Fatalf("init late: %v", err)
+	}
+
+	out, err := runActivateWith(t, "dry-run", "true")
+	if err != nil {
+		t.Fatalf("activate --dry-run: %v", err)
+	}
+	if !contains(out, "already activated") {
+		t.Errorf("activate --dry-run after init = %q, want already activated", out)
+	}
+	cat, err := ticket.LoadCatalog(centralRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cat.Namespaces["late"].Kind; got != ticket.KindProject {
+		t.Errorf("catalog kind for late = %q, want %q", got, ticket.KindProject)
+	}
+	if _, err := os.Stat(filepath.Join(centralRoot, "tickets", "late", ticket.NamespaceMarker)); err != nil {
+		t.Errorf("late has no %s marker: %v", ticket.NamespaceMarker, err)
+	}
+}

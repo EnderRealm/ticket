@@ -102,6 +102,42 @@ func Activate(centralRoot string, cfg project.Config, features []string, dryRun 
 	return act, nil
 }
 
+// CatalogueRegistered admits a namespace `tk init` has just registered into an
+// activated store — one whose catalog requires a feature — so the catalog and
+// the markers do not drift from the inventory until activation is re-run. It
+// catalogues the name as a project unless the catalog already lists it (an
+// existing entry keeps its kind, as in Activate), then writes its marker if it
+// is missing, in Activate's order and under the exclusive store lock. A store
+// with no catalog, or one requiring nothing, is left as it is: that is the
+// preactivation state, which activation itself catalogues. A catalog this
+// binary cannot honour refuses, writing nothing.
+func CatalogueRegistered(centralRoot, name string) error {
+	return WithStoreLock(centralRoot, true, func() error {
+		if err := regularCatalog(centralRoot); err != nil {
+			return err
+		}
+		cat, err := LoadCatalog(centralRoot)
+		if err != nil {
+			return err
+		}
+		if cat == nil || len(cat.RequiredFeatures) == 0 {
+			return nil
+		}
+		if err := cat.CheckFeatures(centralRoot); err != nil {
+			return err
+		}
+		if _, ok := cat.entry(name); !ok {
+			if err := writeActivatedCatalog(centralRoot, []ActivatedNamespace{{Name: name, Kind: KindProject}}, nil); err != nil {
+				return err
+			}
+		}
+		if markerExists(filepath.Join(centralRoot, ticketsDirName, name)) {
+			return nil
+		}
+		return WriteNamespaceMarker(centralRoot, name)
+	})
+}
+
 // planActivation reads the store and decides what Activate writes, collecting
 // every refusal. Called with the store lock held; it writes nothing.
 func planActivation(centralRoot string, cfg project.Config, requested []string) (*Activation, error) {
