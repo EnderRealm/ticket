@@ -49,10 +49,20 @@ func runDep(cmd *cobra.Command, args []string) error {
 	store := TicketStore()
 	id, depID := args[0], args[1]
 
-	// Verify dep ticket exists.
-	dep, err := store.Get(depID)
+	// Verify dep ticket exists, in its own namespace when it names another.
+	depStore, err := storeForRef(store, depID)
 	if err != nil {
 		return err
+	}
+	dep, err := depStore.Get(depID)
+	if err != nil {
+		return err
+	}
+	// A bare ID reads relative to the ticket's own project, so a dep from
+	// another namespace is stored qualified, as ticket_dep stores it.
+	depRef := dep.ID
+	if depStore != store {
+		depRef = ticket.FormatNamespacedID(depStore.Project, dep.ID)
 	}
 
 	// AddDep is a no-op when the dep is already present, so --cargo also
@@ -65,11 +75,11 @@ func runDep(cmd *cobra.Command, args []string) error {
 	// Through Mutate: the edge is added to the deps the ticket already holds, so
 	// a plain read-modify-write would drop an edge a concurrent writer added.
 	t, err := ticket.Mutate(store, id, func(t *ticket.Ticket) error {
-		if err := ticket.AddDep(t, dep.ID); err != nil {
+		if err := ticket.AddDep(t, depRef); err != nil {
 			return err
 		}
 		if cargoSet {
-			return ticket.SetDepCargo(t, dep.ID, cargo)
+			return ticket.SetDepCargo(t, depRef, cargo)
 		}
 		return nil
 	})
@@ -78,14 +88,14 @@ func runDep(cmd *cobra.Command, args []string) error {
 	}
 
 	if cargoSet && cargo == "" {
-		fmt.Printf("Added dependency: %s -> %s (cargo cleared)\n", t.ID, dep.ID)
+		fmt.Printf("Added dependency: %s -> %s (cargo cleared)\n", t.ID, depRef)
 		return nil
 	}
 	if cargo != "" {
-		fmt.Printf("Added dependency: %s -> %s (carries: %s)\n", t.ID, dep.ID, cargo)
+		fmt.Printf("Added dependency: %s -> %s (carries: %s)\n", t.ID, depRef, cargo)
 		return nil
 	}
-	fmt.Printf("Added dependency: %s -> %s\n", t.ID, dep.ID)
+	fmt.Printf("Added dependency: %s -> %s\n", t.ID, depRef)
 	return nil
 }
 

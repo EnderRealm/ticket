@@ -127,7 +127,10 @@ func runVerify(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("accepts 1 arg(s), received %d", len(args))
 	}
 
-	store := TicketStore()
+	store, err := storeForRef(TicketStore(), args[0])
+	if err != nil {
+		return err
+	}
 	t, err := store.Get(args[0])
 	if err != nil {
 		return err

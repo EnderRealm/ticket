@@ -380,6 +380,26 @@ func TestVerifyRefusesRootBeforeRunning(t *testing.T) {
 	assertVerifyRefusedBeforeRunning(t, store, "vf-root", sentinel, err, "Root has no repository")
 }
 
+func TestVerifyRefusesQualifiedRootFromACheckout(t *testing.T) {
+	sentinel := filepath.Join(t.TempDir(), "sentinel.txt")
+	anchor := verifyStore(t, "vf-fixture", mixedCriteriaBody)
+	root := verifyRoot(anchor)
+	if err := os.WriteFile(ticket.CatalogPath(root), []byte("required_features: [root-namespace]\nnamespaces:\n  _root: {kind: root}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rootDir := filepath.Join(root, "tickets", project.RootNamespace)
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := ticket.NewProjectFileStore(rootDir, project.RootNamespace)
+	mkVerifyTicket(t, store, "vf-root", sentinelBody(sentinel))
+
+	// No --project: the checkout selects vf-verify, and the qualified ID
+	// names Root.
+	_, err := captureVerify(t, project.RootNamespace+"/vf-root")
+	assertVerifyRefusedBeforeRunning(t, store, "vf-root", sentinel, err, "Root has no repository")
+}
+
 func TestVerifyRefusesAnUnregisteredProject(t *testing.T) {
 	sentinel := filepath.Join(t.TempDir(), "sentinel.txt")
 	anchor := verifyStore(t, "vf-fixture", mixedCriteriaBody)

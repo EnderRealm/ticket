@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- `tk dep <id> <project>/<id>` and `tk verify <project>/<id>` resolve an ID qualified with another namespace in that namespace instead of reporting it not found: `tk dep` stores the cross-namespace dep qualified, as `ticket_dep` does, and `tk verify _root/<id>` from a project checkout refuses with the Root-has-no-repository reason, as `tk --project _root verify <id>` does.
+
 ## [8.15.0] - 2026-11-29
 
 ### Added

@@ -185,3 +185,22 @@ func captureDepTree(t *testing.T, id string) string {
 	out, _ := io.ReadAll(r)
 	return string(out)
 }
+
+func TestDepAcrossNamespaces(t *testing.T) {
+	store := depStore(t, "dp-1212")
+	other := registerCentralProject(t, "dp-other", t.TempDir())
+	mkCentral(t, other, "dp-3434", ticket.TypeFeature, ticket.StatusReady, "")
+
+	// The current project is the checkout's own; the dep names another
+	// namespace, and is stored qualified as ticket_dep stores it.
+	if err := runDepWith(t, "dp-1212", "dp-other/dp-3434", "", false); err != nil {
+		t.Fatalf("runDep: %v", err)
+	}
+	tk, err := store.Get("dp-1212")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tk.Deps) != 1 || tk.Deps[0] != "dp-other/dp-3434" {
+		t.Errorf("Deps = %v, want [dp-other/dp-3434]", tk.Deps)
+	}
+}

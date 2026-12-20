@@ -239,6 +239,18 @@ func TicketStore() *ticket.FileStore {
 	return ticket.NewProjectFileStore(dir, name)
 }
 
+// storeForRef is the store a ticket ID argument resolves in: store itself, or
+// the namespace the ID is qualified with when that is another one. A FileStore
+// resolves only its own project's IDs, so a project/id naming another
+// namespace is opened there, as MultiStore.Get resolves it for MCP.
+func storeForRef(store *ticket.FileStore, id string) (*ticket.FileStore, error) {
+	ns, _ := ticket.ParseNamespacedID(id)
+	if ns == "" || ns == store.Project {
+		return store, nil
+	}
+	return ticket.ResolveStoreForNamespace(ns)
+}
+
 // TicketsDirAndProject resolves the tickets directory and the project it holds:
 // the project the repo — --repo when set, else the working directory — owns in
 // the central store. That is the only store tk resolves.
