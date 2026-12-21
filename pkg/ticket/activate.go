@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,10 +70,12 @@ func (a *Activation) Changed() bool {
 // a requested feature outside SupportedFeatures; no tickets directory; a Root
 // collision (PreflightActivation); a namespace the inventory cannot complete
 // — catalogued with no directory, an invalid name, a path that is not a real
-// directory, a marker that is not a regular file; and, when cross-project
-// parents are being turned on, any stored ticket already naming a parent in
-// another namespace, or a store too unreadable to prove none does, since the
-// feature would silently make that ticket the foreign epic's child.
+// directory, a marker that is not a regular file; a catalog the additions
+// cannot be written into without dropping a feature or namespace it holds
+// (activatedCatalog); and, when cross-project parents are being turned on, any
+// stored ticket already naming a parent in another namespace, or a store too
+// unreadable to prove none does, since the feature would silently make that
+// ticket the foreign epic's child.
 //
 // The writes are ordered so a failure part-way leaves a store a re-run
 // completes: the missing directories of every namespace but Root first, so
@@ -112,7 +115,8 @@ func Activate(centralRoot string, cfg project.Config, features []string, dryRun 
 // is missing, in Activate's order and under the exclusive store lock. A store
 // with no catalog, or one requiring nothing, is left as it is: that is the
 // preactivation state, which activation itself catalogues. A catalog this
-// binary cannot honour refuses, writing nothing.
+// binary cannot honour, or cannot add the name to without dropping something
+// it holds, refuses, writing nothing.
 func CatalogueRegistered(centralRoot, name string) error {
 	return WithStoreLock(centralRoot, true, func() error {
 		if err := regularCatalog(centralRoot); err != nil {
@@ -220,6 +224,13 @@ func planActivation(centralRoot string, cfg project.Config, requested []string) 
 	if slices.Contains(act.Features, FeatureCrossProjectParents) {
 		reasons = append(reasons, legacyForeignParents(centralRoot)...)
 	}
+	// The edit is made here and discarded, so a catalog that cannot take it
+	// refuses before applyActivation creates a directory.
+	if len(act.Catalogued)+len(act.Features) > 0 {
+		if _, err := activatedCatalog(centralRoot, act.Catalogued, act.Features); err != nil {
+			reasons = append(reasons, err.Error())
+		}
+	}
 
 	if len(reasons) > 0 {
 		return nil, fmt.Errorf("%w for %s: %s", ErrActivationRefused, centralRoot, strings.Join(reasons, "; "))
@@ -291,22 +302,40 @@ func applyActivation(act *Activation) error {
 }
 
 // writeActivatedCatalog adds namespaces and required features to the catalog
-// and replaces the file atomically. The file is edited as a YAML node tree
+// and replaces the file atomically, or refuses as activatedCatalog does,
+// leaving the file as it was.
+func writeActivatedCatalog(centralRoot string, add []ActivatedNamespace, features []string) error {
+	edited, err := activatedCatalog(centralRoot, add, features)
+	if err != nil {
+		return err
+	}
+	return writeCatalogFile(centralRoot, edited)
+}
+
+// activatedCatalog is the catalog's bytes with namespaces and required
+// features added; it writes nothing. The file is edited as a YAML node tree
 // rather than re-marshalled from Catalog, so the entries, ordering, styles and
 // comments already in it survive; what is added is appended. The result is
-// parsed by the rules LoadCatalog applies before it replaces anything.
-func writeActivatedCatalog(centralRoot string, add []ActivatedNamespace, features []string) error {
+// parsed by the rules LoadCatalog applies, and refused unless it holds what
+// was added and everything the catalog held before: a direct field overrides
+// one supplied through a YAML merge key, so adding it would drop what the
+// merge key supplied.
+func activatedCatalog(centralRoot string, add []ActivatedNamespace, features []string) ([]byte, error) {
 	path := CatalogPath(centralRoot)
 	if err := regularCatalog(centralRoot); err != nil {
-		return err
+		return nil, err
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("reading catalog %s: %w", path, err)
+		return nil, fmt.Errorf("reading catalog %s: %w", path, err)
+	}
+	original, err := parseCatalog(path, raw)
+	if err != nil {
+		return nil, err
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("parsing catalog %s: %w", path, err)
+		return nil, fmt.Errorf("parsing catalog %s: %w", path, err)
 	}
 	if doc.Kind == 0 {
 		doc.Kind = yaml.DocumentNode
@@ -316,12 +345,12 @@ func writeActivatedCatalog(centralRoot string, add []ActivatedNamespace, feature
 	}
 	top := doc.Content[0]
 	if top.Kind != yaml.MappingNode {
-		return fmt.Errorf("catalog %s is not a mapping", path)
+		return nil, fmt.Errorf("catalog %s is not a mapping", path)
 	}
 	if len(features) > 0 {
 		seq, err := catalogField(top, "required_features", yaml.SequenceNode, true)
 		if err != nil {
-			return fmt.Errorf("catalog %s: %w", path, err)
+			return nil, fmt.Errorf("catalog %s: %w", path, err)
 		}
 		for _, f := range features {
 			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: f})
@@ -330,7 +359,7 @@ func writeActivatedCatalog(centralRoot string, add []ActivatedNamespace, feature
 	if len(add) > 0 {
 		namespaces, err := catalogField(top, "namespaces", yaml.MappingNode, false)
 		if err != nil {
-			return fmt.Errorf("catalog %s: %w", path, err)
+			return nil, fmt.Errorf("catalog %s: %w", path, err)
 		}
 		for _, ns := range add {
 			namespaces.Content = append(namespaces.Content,
@@ -342,7 +371,7 @@ func writeActivatedCatalog(centralRoot string, add []ActivatedNamespace, feature
 		}
 	}
 
-	return replaceCatalog(centralRoot, &doc, "activation", func(written *Catalog) error {
+	return encodeCatalog(path, &doc, "activation", func(written *Catalog) error {
 		for _, ns := range add {
 			if entry, ok := written.entry(ns.Name); !ok || entry.Kind != ns.Kind {
 				return fmt.Errorf("activation would write a catalog without %s as %s", ns.Name, ns.Kind)
@@ -353,37 +382,72 @@ func writeActivatedCatalog(centralRoot string, add []ActivatedNamespace, feature
 				return fmt.Errorf("activation would write a catalog that does not require %s", f)
 			}
 		}
+		if dropped := droppedFromCatalog(original, written); len(dropped) > 0 {
+			return fmt.Errorf("activation would drop from catalog %s: %s — a YAML merge key (<<) supplies them and the field activation adds would override it: write them directly under required_features and namespaces", path, strings.Join(dropped, ", "))
+		}
 		return nil
 	})
 }
 
-// replaceCatalog encodes an edited catalog node tree, parses the result by the
-// rules LoadCatalog applies, hands it to check, and only then replaces the
-// file atomically. what names the writer in the refusal an invalid result is.
+// droppedFromCatalog names every feature the original catalog requires and
+// every namespace it holds, under its kind, that the written one does not.
+func droppedFromCatalog(original, written *Catalog) []string {
+	var dropped []string
+	for _, f := range original.RequiredFeatures {
+		if !written.Requires(f) {
+			dropped = append(dropped, "feature "+f)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(original.Namespaces)) {
+		kind := original.Namespaces[name].Kind
+		if entry, ok := written.entry(name); !ok || entry.Kind != kind {
+			dropped = append(dropped, fmt.Sprintf("namespace %s (%s)", name, kind))
+		}
+	}
+	return dropped
+}
+
+// replaceCatalog encodes and checks an edited catalog node tree as
+// encodeCatalog does, and only then replaces the file atomically.
 func replaceCatalog(centralRoot string, doc *yaml.Node, what string, check func(*Catalog) error) error {
-	path := CatalogPath(centralRoot)
+	edited, err := encodeCatalog(CatalogPath(centralRoot), doc, what, check)
+	if err != nil {
+		return err
+	}
+	return writeCatalogFile(centralRoot, edited)
+}
+
+// encodeCatalog encodes an edited catalog node tree, parses the result by the
+// rules LoadCatalog applies and hands it to check, returning the bytes that
+// passed. what names the writer in the refusal an invalid result is.
+func encodeCatalog(path string, doc *yaml.Node, what string, check func(*Catalog) error) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	if err := enc.Encode(doc); err != nil {
-		return fmt.Errorf("encoding catalog %s: %w", path, err)
+		return nil, fmt.Errorf("encoding catalog %s: %w", path, err)
 	}
 	if err := enc.Close(); err != nil {
-		return fmt.Errorf("encoding catalog %s: %w", path, err)
+		return nil, fmt.Errorf("encoding catalog %s: %w", path, err)
 	}
 	written, err := parseCatalog(path, buf.Bytes())
 	if err != nil {
-		return fmt.Errorf("%s would write an invalid catalog: %w", what, err)
+		return nil, fmt.Errorf("%s would write an invalid catalog: %w", what, err)
 	}
 	if err := check(written); err != nil {
-		return err
+		return nil, err
 	}
+	return buf.Bytes(), nil
+}
 
+// writeCatalogFile replaces the catalog atomically with bytes encodeCatalog
+// passed.
+func writeCatalogFile(centralRoot string, data []byte) error {
 	tmp, err := createWriteTemp(centralRoot, 0o644)
 	if err != nil {
 		return err
 	}
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		os.Remove(tmp.Name())
 		return err
@@ -394,7 +458,7 @@ func replaceCatalog(centralRoot string, doc *yaml.Node, what string, check func(
 	}
 	// A rename replaces a symlinked catalog.yaml rather than writing through
 	// it, for the reason WriteNamespaceMarker gives.
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := os.Rename(tmp.Name(), CatalogPath(centralRoot)); err != nil {
 		os.Remove(tmp.Name())
 		return err
 	}

@@ -22,7 +22,8 @@ var activateCmd = &cobra.Command{
 		"Everything is checked before anything is written, and any failed check refuses the whole activation, naming every cause: " +
 		"a catalog that cannot be read or requires a feature this tk lacks, a requested feature this tk does not implement, no tickets directory, " +
 		"a config entry binding _root or a _root directory not catalogued as Root, a catalogued namespace with no directory, " +
-		"a namespace path that is not a real directory or a marker that is not a regular file, and — when cross-project-parents is being turned on — " +
+		"a namespace path that is not a real directory or a marker that is not a regular file, " +
+		"a catalog holding features or namespaces through a YAML merge key (<<) that the fields being added would override, and — when cross-project-parents is being turned on — " +
 		"any ticket already naming a parent in another namespace, or an unreadable file that could, since the feature would make it that epic's child without review.\n\n" +
 		"--dry-run reports the plan and the refusals and writes nothing. Re-running an activated store writes nothing. " +
 		"Activation is a store write like any other and lands on other machines through `tk sync`: replace every tk binary, embedded library and long-lived process sharing the store first, " +

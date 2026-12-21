@@ -1,6 +1,7 @@
 package ticket
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,5 +152,135 @@ func TestActivateReRunCompletesAfterAFailedMarkerWrite(t *testing.T) {
 	inv, err := ReadInventory(root, cfg)
 	if err != nil || !inv.Complete {
 		t.Errorf("inventory after re-run: complete = %v, err = %v, %q", inv.Complete, err, inv.Diagnostics)
+	}
+}
+
+// TestActivateRefusesToDropWhatAMergeKeySupplies: a feature or namespace the
+// catalog holds only through a YAML merge key would be overridden by the
+// direct field activation writes, so activation refuses, applied or planned,
+// first run or repeated, and leaves the store as it was: no catalog edit, no
+// directory for fresh, no marker.
+func TestActivateRefusesToDropWhatAMergeKeySupplies(t *testing.T) {
+	for _, tc := range []struct {
+		name, catalog string
+		want          []string
+	}{
+		{
+			name: "features and namespaces",
+			catalog: "defaults: &defaults\n  required_features: [cross-project-parents]\n  namespaces:\n    old: {kind: legacy}\n    proj: {kind: project}\n" +
+				"<<: *defaults\n",
+			want: []string{"feature cross-project-parents", "namespace old (legacy)", "namespace proj (project)"},
+		},
+		{
+			name: "features alone",
+			catalog: "defaults: &defaults\n  required_features: [cross-project-parents]\n" +
+				"<<: *defaults\nnamespaces:\n  old: {kind: legacy}\n  proj: {kind: project}\n",
+			want: []string{"feature cross-project-parents"},
+		},
+		{
+			name: "namespaces alone",
+			catalog: "defaults: &defaults\n  namespaces:\n    old: {kind: legacy}\n    proj: {kind: project}\n" +
+				"<<: *defaults\nrequired_features: [root-namespace, cross-project-parents]\n",
+			want: []string{"namespace old (legacy)", "namespace proj (project)"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := catalogRoot(t)
+			writeCatalog(t, root, tc.catalog)
+			mkNamespaceDir(t, root, "old")
+			mkNamespaceDir(t, root, "proj")
+			cfg := registered(root, "proj", "fresh")
+			before := snapshotTree(t, root)
+
+			for _, dryRun := range []bool{false, false, true} {
+				_, err := Activate(root, cfg, nil, dryRun)
+				if err == nil {
+					cat, loadErr := LoadCatalog(root)
+					t.Fatalf("dry-run=%v: activated, leaving %+v (load err %v); want refused naming %q", dryRun, cat, loadErr, tc.want)
+				}
+				if !errors.Is(err, ErrActivationRefused) {
+					t.Errorf("dry-run=%v: want ErrActivationRefused, got %v", dryRun, err)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("dry-run=%v: refusal should name %q, got: %v", dryRun, want, err)
+					}
+				}
+				assertTreeUnchanged(t, before, snapshotTree(t, root))
+				if raw, _ := os.ReadFile(CatalogPath(root)); string(raw) != tc.catalog {
+					t.Errorf("dry-run=%v: refused activation rewrote the catalog:\n%s", dryRun, raw)
+				}
+			}
+		})
+	}
+}
+
+// TestActivateKeepsWhatAMergeKeySupplies: a merge key that activation's own
+// fields do not override is no reason to refuse. What it supplies is still
+// there afterwards, and a second activation changes nothing.
+func TestActivateKeepsWhatAMergeKeySupplies(t *testing.T) {
+	for _, tc := range []struct{ name, catalog string }{
+		{
+			name: "inherited features already complete",
+			catalog: "defaults: &defaults\n  required_features: [root-namespace, cross-project-parents]\n" +
+				"<<: *defaults\nnamespaces:\n  old: {kind: legacy}\n",
+		},
+		{
+			name: "merge key inside namespaces",
+			catalog: "retired: &retired\n  old: {kind: legacy}\n" +
+				"required_features: [cross-project-parents]\nnamespaces:\n  <<: *retired\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := catalogRoot(t)
+			writeCatalog(t, root, tc.catalog)
+			mkNamespaceDir(t, root, "old")
+			cfg := registered(root, "proj")
+
+			if _, err := Activate(root, cfg, nil, false); err != nil {
+				t.Fatalf("Activate: %v", err)
+			}
+			cat, err := LoadCatalog(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !cat.RootActivated() || !cat.CrossProjectParentsActivated() {
+				t.Errorf("required features = %v", cat.RequiredFeatures)
+			}
+			for ns, kind := range map[string]NamespaceKind{project.RootNamespace: KindRoot, "proj": KindProject, "old": KindLegacy} {
+				if cat.Namespaces[ns].Kind != kind {
+					t.Errorf("%s catalogued as %q, want %q", ns, cat.Namespaces[ns].Kind, kind)
+				}
+			}
+
+			activated, _ := os.ReadFile(CatalogPath(root))
+			before := snapshotTree(t, root)
+			again, err := Activate(root, cfg, nil, false)
+			if err != nil || again.Changed() {
+				t.Errorf("re-activation = %+v, %v; want nothing to write", again, err)
+			}
+			assertTreeUnchanged(t, before, snapshotTree(t, root))
+			if raw, _ := os.ReadFile(CatalogPath(root)); string(raw) != string(activated) {
+				t.Errorf("re-activation rewrote the catalog:\n%s", raw)
+			}
+		})
+	}
+}
+
+// TestCatalogueRegisteredRefusesToDropInheritedNamespaces: registration goes
+// through activation's catalog writer, so it is held to the same check.
+func TestCatalogueRegisteredRefusesToDropInheritedNamespaces(t *testing.T) {
+	const catalog = "defaults: &defaults\n  namespaces:\n    old: {kind: legacy}\n<<: *defaults\nrequired_features: [root-namespace]\n"
+	root := catalogRoot(t)
+	writeCatalog(t, root, catalog)
+	before := snapshotTree(t, root)
+	for range 2 {
+		if err := CatalogueRegistered(root, "proj"); err == nil || !strings.Contains(err.Error(), "namespace old (legacy)") {
+			t.Errorf("CatalogueRegistered = %v, want refused naming old", err)
+		}
+		assertTreeUnchanged(t, before, snapshotTree(t, root))
+		if raw, _ := os.ReadFile(CatalogPath(root)); string(raw) != catalog {
+			t.Errorf("refused registration rewrote the catalog:\n%s", raw)
+		}
 	}
 }

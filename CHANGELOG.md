@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- `tk activate` no longer drops what `catalog.yaml` holds through a YAML merge key (`<<: *defaults`). When the `required_features` or `namespaces` field it adds would override inherited features or namespaces, it refuses, dry run included, naming each one, and writes nothing; `tk init` in an activated store refuses to catalogue its project the same way. Before, activation kept only its own additions, so an inherited `cross-project-parents` was silently switched off. The edited catalog is checked against the original for every feature, namespace and kind before it replaces the file.
 - `tk verify` keeps a failed criterion's whole output in a private file (a `0700` directory under `$TMPDIR`, a `0600` file) that outlives tk, named as the result's `output_file` in `--json` and printed as `full output: <path>` beneath the failure, so the failing test is named when the 4KB tail drops it. Before, only `ticket_verify` kept one. A file that cannot be written leaves `output_file` absent and the output saying why; the grade and exit code are unchanged. Library: `ticket.KeepOutputs`.
 - `tk dep <id> <project>/<id>` and `tk verify <project>/<id>` resolve an ID qualified with another namespace in that namespace instead of reporting it not found: `tk dep` stores the cross-namespace dep qualified, as `ticket_dep` does, and `tk verify _root/<id>` from a project checkout refuses with the Root-has-no-repository reason, as `tk --project _root verify <id>` does.
 
