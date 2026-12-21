@@ -46,7 +46,9 @@ makes nothing eligible.
 Commands are execed as argv, never through a shell, and run only if their
 program exactly matches an entry in verify_allow in ~/.ticket/config.yaml
 (default: go, make, cargo, pytest). Each is bounded by the project's
-verify_timeout (default 120s). Output is capped to its last 4KB.
+verify_timeout (default 120s). Output is capped to its last 4KB; a failed
+criterion's whole output is kept in a private file under $TMPDIR that outlives
+tk, named beneath the failure and as output_file in --json.
 
 --launcher execs each command through an argv prefix, one word per use, so a
 harness can run it as another user while tk reads the store and verify_allow
@@ -221,6 +223,8 @@ func runVerify(cmd *cobra.Command, args []string) error {
 	prov := ticket.VerifyProvenance{Dir: dir, Implementation: implementation, AcceptanceID: acceptanceID}
 	report := ticket.NewVerifyReport(t.ID, prov, results)
 	report.Context = vctx
+	// The kept files outlive tk: the reader opens them after it exits.
+	ticket.KeepOutputs(&report, results)
 
 	// Record after the run so a store failure degrades to a warning instead of
 	// discarding the results. RecordVerify lands the record in the body as it
@@ -245,7 +249,7 @@ func runVerify(cmd *cobra.Command, args []string) error {
 		} else {
 			fmt.Printf("verifying %s in %s\n", t.ID, dir)
 		}
-		for _, r := range results {
+		for i, r := range results {
 			switch r.Status {
 			case ticket.VerifyUnverified:
 				fmt.Printf("UNVERIFIED %s\n", r.Criterion.Text)
@@ -258,10 +262,13 @@ func runVerify(cmd *cobra.Command, args []string) error {
 			default:
 				fmt.Printf("%s (exit %d) %s\n", strings.ToUpper(string(r.Status)), r.ExitCode, r.Criterion.Text)
 			}
-			if r.Status != ticket.VerifyPass && r.Output != "" {
-				for _, line := range strings.Split(r.Output, "\n") {
+			if out := report.Results[i].Output; r.Status != ticket.VerifyPass && out != "" {
+				for _, line := range strings.Split(out, "\n") {
 					fmt.Printf("  %s\n", line)
 				}
+			}
+			if path := report.Results[i].OutputFile; path != "" {
+				fmt.Printf("  full output: %s\n", path)
 			}
 		}
 		fmt.Println(report.Summary)

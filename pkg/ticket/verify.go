@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1213,8 +1214,8 @@ func (c VerifyCounts) String() string {
 }
 
 // VerifyResultJSON is the wire form of a single criterion's outcome.
-// OutputFile names a file holding a failed command's whole output, set by a
-// caller that keeps one; NewVerifyReport leaves it empty.
+// OutputFile names a file holding a failed command's whole output, set by
+// KeepOutputs; NewVerifyReport leaves it empty.
 type VerifyResultJSON struct {
 	Criterion          string   `json:"criterion"`
 	Command            string   `json:"command,omitempty"`
@@ -1256,6 +1257,35 @@ func NewVerifyReport(id string, prov VerifyProvenance, results []VerifyResult) V
 		})
 	}
 	return report
+}
+
+// KeepOutputs writes each failed criterion's whole output to a file of its own
+// in a new private directory, names the file in the report as output_file, and
+// returns the directory, empty when nothing was kept. The report's output is
+// capped to its tail, which can drop the failing test's name when another
+// target's run follows it. A file that cannot be written leaves its result
+// without one and says why in its output; the run's results stand. The caller
+// decides how long the directory lives.
+func KeepOutputs(report *VerifyReport, results []VerifyResult) string {
+	dir := ""
+	for i, r := range results {
+		if r.Status != VerifyFail || r.FullOutput == "" {
+			continue
+		}
+		var err error
+		if dir == "" {
+			dir, err = os.MkdirTemp("", "tk-verify-")
+		}
+		if err == nil {
+			path := filepath.Join(dir, fmt.Sprintf("criterion-%d.log", i+1))
+			if err = os.WriteFile(path, []byte(r.FullOutput), 0o600); err == nil {
+				report.Results[i].OutputFile = path
+				continue
+			}
+		}
+		report.Results[i].Output += fmt.Sprintf("\nfull output not kept: %v", err)
+	}
+	return dir
 }
 
 func countVerify(results []VerifyResult) VerifyCounts {

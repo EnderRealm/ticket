@@ -27,6 +27,9 @@ func verifyStore(t *testing.T, id, body string) *ticket.FileStore {
 	if err != nil {
 		t.Fatalf("Load config: %v", err)
 	}
+	// A failed criterion's whole output outlives the run; keep it out of the
+	// system temp directory.
+	t.Setenv("TMPDIR", t.TempDir())
 	cfg.VerifyAllow = []string{"/bin/echo", "/bin/sh"}
 	if err := project.Save(cfg); err != nil {
 		t.Fatalf("Save config: %v", err)
@@ -148,12 +151,124 @@ func TestVerifyJSON(t *testing.T) {
 		t.Errorf("provenance = %q %q, want the identity and no candidate", report.AcceptanceID, report.Candidate)
 	}
 	// The same execution context ticket_verify reports, so the two can be
-	// compared; the CLI prints the output itself and keeps no file.
+	// compared.
 	if c := report.Context; c == nil || c.Error != "" || len(c.Limits) == 0 || len(c.Parents) == 0 || c.Parents[0].PID != os.Getpid() || c.ControllingTerminal == nil {
 		t.Errorf("context = %+v, want limits, parents opening at this process and controlling_terminal", report.Context)
 	}
-	if report.Results[1].OutputFile != "" {
-		t.Errorf("output_file = %q, want none from the CLI", report.Results[1].OutputFile)
+}
+
+// noisyFailureBody fails a criterion after printing 2000 numbered lines, far
+// past the 4KB the report keeps, then passes one.
+const noisyFailureBody = "Description.\n\n## Acceptance Criteria\n\n" +
+	"- Noisy failure.\n  verify: /bin/sh -c 'i=0; while [ $i -lt 2000 ]; do echo \"line $i\"; i=$((i+1)); done; exit 3'\n" +
+	"- Passes.\n  verify: /bin/echo ok\n"
+
+func noisyFailureOutput() string {
+	var b strings.Builder
+	for i := range 2000 {
+		b.WriteString("line " + strconv.Itoa(i) + "\n")
+	}
+	return b.String()
+}
+
+// A failed criterion's whole output outlives the CLI in a private file the
+// report names; a passing one leaves nothing behind.
+func TestVerifyKeepsFailedOutput(t *testing.T) {
+	verifyStore(t, "vf-noisy", noisyFailureBody)
+	tmp := os.Getenv("TMPDIR")
+
+	jsonOutput = true
+	defer func() { jsonOutput = false }()
+	out, err := captureVerify(t, "vf-noisy")
+	if err == nil {
+		t.Error("verify with a failing criterion should return an error")
+	}
+	var report ticket.VerifyReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatalf("json parse: %v\noutput: %s", err, out)
+	}
+	failed, passed := report.Results[0], report.Results[1]
+	if failed.Status != string(ticket.VerifyFail) || len(failed.Output) > 4200 {
+		t.Fatalf("failed result = %s with %d bytes of output, want a capped failure", failed.Status, len(failed.Output))
+	}
+	if failed.OutputFile == "" {
+		t.Fatalf("failed result names no output_file: %+v", failed)
+	}
+	got, err := os.ReadFile(failed.OutputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != noisyFailureOutput() {
+		t.Errorf("output_file holds %d bytes, want the whole %d-byte output", len(got), len(noisyFailureOutput()))
+	}
+	for path, want := range map[string]os.FileMode{failed.OutputFile: 0o600, filepath.Dir(failed.OutputFile): 0o700} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Errorf("%s mode = %v, want %v", path, info.Mode().Perm(), want)
+		}
+	}
+	if passed.OutputFile != "" {
+		t.Errorf("passing result names output_file %q", passed.OutputFile)
+	}
+	kept, err := filepath.Glob(filepath.Join(tmp, "*", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != 1 || kept[0] != failed.OutputFile {
+		t.Errorf("files kept = %v, want only %s", kept, failed.OutputFile)
+	}
+
+	jsonOutput = false
+	out, _ = captureVerify(t, "vf-noisy")
+	lines := strings.Split(out, "\n")
+	var path string
+	for i, line := range lines {
+		if strings.HasPrefix(line, "FAIL (exit 3) Noisy failure.") {
+			for _, next := range lines[i+1:] {
+				if !strings.HasPrefix(next, "  ") {
+					break
+				}
+				if p, ok := strings.CutPrefix(next, "  full output: "); ok {
+					path = p
+				}
+			}
+		}
+	}
+	if path == "" {
+		t.Fatalf("plain output names no full output file beneath the failure:\n%s", out)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != noisyFailureOutput() {
+		t.Errorf("printed path %q holds %d bytes (%v), want the whole output", path, len(got), err)
+	}
+}
+
+// A file that cannot be written is reported in the output and changes neither
+// the grade nor the exit code.
+func TestVerifyUnwritableOutputFile(t *testing.T) {
+	verifyStore(t, "vf-unwritable", noisyFailureBody)
+	writable, code := verifyCriterionJSON(t, "vf-unwritable", 1, false)
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	unwritable, unwritableCode := verifyCriterionJSON(t, "vf-unwritable", 1, false)
+
+	if unwritable.OutputFile != "" {
+		t.Errorf("output_file = %q, want none when it cannot be written", unwritable.OutputFile)
+	}
+	if !strings.Contains(unwritable.Output, "full output not kept: ") || !strings.Contains(unwritable.Output, "missing") {
+		t.Errorf("output does not say why the file was not kept:\n%s", unwritable.Output)
+	}
+	if unwritable.Status != writable.Status || unwritableCode != code || code != 1 {
+		t.Errorf("grade %s exit %d, want %s exit %d as when the file is kept", unwritable.Status, unwritableCode, writable.Status, code)
+	}
+
+	out, err := captureVerify(t, "vf-unwritable")
+	if exitCode(err) != 1 {
+		t.Errorf("exit %d, want 1", exitCode(err))
+	}
+	if !strings.Contains(out, "  full output not kept: ") || strings.Contains(out, "  full output: ") {
+		t.Errorf("plain output does not say why the file was not kept:\n%s", out)
 	}
 }
 

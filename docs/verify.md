@@ -131,7 +131,9 @@ head.
 
 `ticket_verify` keeps a failed criterion's whole output in a private file named
 by that result's `output_file` until the job is evicted, its session
-disconnects or the server stops. When any command ran, the report's `context`
+disconnects or the server stops. `tk verify` keeps the same file, names it as
+`output_file` in `--json` and beneath the failure, and leaves it in `$TMPDIR`
+after it exits. When any command ran, the report's `context`
 says what the commands executed under — working directory, resource limits,
 parent process chain by command name and whether a controlling terminal
 opens — measured by a fixed tk-owned `/bin/sh` probe launched the way the

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -71,34 +70,6 @@ func (j *verifyJob) discardOutputs() {
 	if dir != "" {
 		os.RemoveAll(dir)
 	}
-}
-
-// keepOutputs writes each failed criterion's whole output to a file of its own
-// in a new private directory, names the file in the report as output_file, and
-// returns the directory, empty when nothing was kept. The report's output is
-// capped to its tail, which can drop the failing test's name when another
-// target's run follows it. A file that cannot be written leaves its result
-// without one and says why in its output; the run's results stand.
-func keepOutputs(report *ticket.VerifyReport, results []ticket.VerifyResult) string {
-	dir := ""
-	for i, r := range results {
-		if r.Status != ticket.VerifyFail || r.FullOutput == "" {
-			continue
-		}
-		var err error
-		if dir == "" {
-			dir, err = os.MkdirTemp("", "tk-verify-")
-		}
-		if err == nil {
-			path := filepath.Join(dir, fmt.Sprintf("criterion-%d.log", i+1))
-			if err = os.WriteFile(path, []byte(r.FullOutput), 0o600); err == nil {
-				report.Results[i].OutputFile = path
-				continue
-			}
-		}
-		report.Results[i].Output += fmt.Sprintf("\nfull output not kept: %v", err)
-	}
-	return dir
 }
 
 func (j *verifyJob) response(ctx context.Context, quickReport bool) (*mcp.CallToolResult, any, error) {
@@ -206,7 +177,7 @@ func (v *verifyJobs) start(owner *mcp.ServerSession, id string, prov ticket.Veri
 		recording := j.result.State == "recording"
 		j.mu.Unlock()
 		if recording {
-			outputDir := keepOutputs(&report, results)
+			outputDir := ticket.KeepOutputs(&report, results)
 			if err := record(text); err != nil {
 				report.RecordError = fmt.Sprintf("failed to record verify results: %v", err)
 			}
