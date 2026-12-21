@@ -135,6 +135,12 @@ func toSummaryJSON(t *ticket.Ticket) ticketSummaryJSON {
 	return j
 }
 
+// Summary is a ticket as a ticket_list row carries it, for another surface
+// serving the same graph so the two cannot drift apart.
+func Summary(t *ticket.Ticket) json.Marshaler {
+	return toSummaryJSON(t)
+}
+
 // lifecycleTimes formats a ticket's last-write and terminal-entry times. A zero
 // time is a date the ticket's file does not record: it comes back empty so the
 // key is omitted rather than rendered as year 1.

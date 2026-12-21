@@ -54,8 +54,7 @@ Dependencies & Links:
 Verification & Landing:
   criteria <id>          List a ticket's parsed acceptance criteria
   verify <id>            Run acceptance-criteria verify commands
-  verify --policy        Print the verify_allow and verify_timeout in force
-  verify --launcher <w>  Exec each verify command through an argv prefix
+  verify --policy        Policy in force; --launcher <w> runs via argv prefix
   land <id> --commit <s> Record the landed commit; testing or done
   pass <id>              Pass a testing ticket; done
   fail <id> --check <n>  Fail a testing ticket with a --note; ready
@@ -69,6 +68,7 @@ Setup, Server & Journal:
   status                 System status and project overview
   sync                   Sync ticket changes to git
   serve                  Start MCP server on stdio
+  server --listen <addr> Serve one live ticket graph over loopback HTTP
   activate               Activate Root and cross-project parents
   watch start|stop|status|logs   Background git commit watcher
   recompute              Rebuild commit journal from git history

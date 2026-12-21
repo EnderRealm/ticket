@@ -163,8 +163,7 @@ Dependencies & Links:
 Verification & Landing:
   criteria <id>          List a ticket's parsed acceptance criteria
   verify <id>            Run acceptance-criteria verify commands
-  verify --policy        Print the verify_allow and verify_timeout in force
-  verify --launcher <w>  Exec each verify command through an argv prefix
+  verify --policy        Policy in force; --launcher <w> runs via argv prefix
   land <id> --commit <s> Record the landed commit; testing or done
   pass <id>              Pass a testing ticket; done
   fail <id> --check <n>  Fail a testing ticket with a --note; ready
@@ -178,6 +177,7 @@ Setup, Server & Journal:
   status                 System status and project overview
   sync                   Sync ticket changes to git
   serve                  Start MCP server on stdio
+  server --listen <addr> Serve one live ticket graph over loopback HTTP
   activate               Activate Root and cross-project parents
   watch start|stop|status|logs   Background git commit watcher
   recompute              Rebuild commit journal from git history
@@ -724,6 +724,10 @@ A scheduled observer — a check that runs against a ticket's work after the fac
 - The `project` parameter on `ticket_list`, `ticket_frontier`, `ticket_search`, `ticket_ready`, `ticket_blocked`, `ticket_inbox` and `ticket_create` overrides the default; `all_projects=true` on the listing tools sets the default aside and lists every namespace (passing both is refused)
 
 Other tools (`ticket_show`, `ticket_edit`, etc.) accept namespaced IDs directly — pass `forge/my-ticket-1234` to operate on a specific project's ticket.
+
+#### The graph service (`tk server`)
+
+`tk server --listen 127.0.0.1:<port>` runs one long-lived graph of the central store for every client, rather than a snapshot per call. It resolves the store as `tk serve` does (`TK_STORE_ROOT` included), builds the graph at start and fails to start when the store cannot be read, and stops gracefully on SIGINT or SIGTERM. Each read takes the shared store lock and stats the catalog, the tickets directory and every ticket file; the graph is rebuilt only when one of them changed, so writes made by `tk serve`, the CLI, the watcher or by hand are seen on the next read. Writes go through the same entry points, exclusive store lock and preconditions as every other tk writer. It binds a loopback IP only, since it has no authentication, and serves `GET /healthz` and `GET /graph`: `snapshot` (the same revision token `ticket_list` carries), `complete`, `namespaces`, `diagnostics` and every ticket as a `ticket_list` row. Start, stop and each rebuild are logged to stderr. It runs no sync and no journal watch.
 
 #### Global queries and Root
 
