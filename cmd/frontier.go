@@ -37,57 +37,13 @@ func init() {
 // namespace's rows. Neither changes what is ready — a project filter narrows
 // the output, never the lookup.
 func runFrontier(cmd *cobra.Command, args []string) error {
-	root, err := project.CentralStoreRoot()
-	if err != nil {
-		return fmt.Errorf("frontier requires a configured central store: %w", err)
+	frontier := localFrontier
+	if hosted != nil {
+		frontier = hostedFrontier
 	}
-	store := ticket.NewMultiStore(filepath.Join(root, "tickets"))
-	if projectFlag != "" {
-		if _, err := ticket.ResolveStoreForNamespace(projectFlag); err != nil {
-			return err
-		}
-	}
-
-	// One reading: the frontier and the membership under --parent come off
-	// the same snapshot.
-	snap, err := store.Snapshot()
+	tickets, err := frontier(cmd)
 	if err != nil {
 		return err
-	}
-	tickets := ticket.FrontierOf(store, store.ListFromSnapshot(snap))
-
-	if v, _ := cmd.Flags().GetString("parent"); v != "" {
-		if p, _ := ticket.ParseNamespacedID(v); p == "" && projectFlag == "" {
-			return fmt.Errorf("--parent %q must be qualified (project/id), or pass --project to say which namespace it names", v)
-		}
-		parentID, err := snap.Resolve(projectFlag, v)
-		if err != nil {
-			return err
-		}
-		if p, ok := snap.Get(parentID); ok && p.Type != ticket.TypeEpic {
-			return fmt.Errorf("--parent %s is type %s, not an epic", parentID, p.Type)
-		}
-		member := map[string]bool{}
-		for _, c := range snap.Children(parentID) {
-			member[c.ID] = true
-		}
-		var kept []*ticket.Ticket
-		for _, t := range tickets {
-			if member[t.ID] {
-				kept = append(kept, t)
-			}
-		}
-		tickets = kept
-	}
-
-	if projectFlag != "" {
-		var filtered []*ticket.Ticket
-		for _, t := range tickets {
-			if p, _ := ticket.ParseNamespacedID(t.ID); p == projectFlag {
-				filtered = append(filtered, t)
-			}
-		}
-		tickets = filtered
 	}
 
 	if len(tickets) == 0 {
@@ -114,4 +70,99 @@ func runFrontier(cmd *cobra.Command, args []string) error {
 	// both columns.
 	newTableWriter("STATUS", "KIND").Print(tickets)
 	return nil
+}
+
+// localFrontier is the frontier off the central store on this machine.
+func localFrontier(cmd *cobra.Command) ([]*ticket.Ticket, error) {
+	root, err := project.CentralStoreRoot()
+	if err != nil {
+		return nil, fmt.Errorf("frontier requires a configured central store: %w", err)
+	}
+	store := ticket.NewMultiStore(filepath.Join(root, "tickets"))
+	if projectFlag != "" {
+		if _, err := ticket.ResolveStoreForNamespace(projectFlag); err != nil {
+			return nil, err
+		}
+	}
+
+	// One reading: the frontier and the membership under --parent come off
+	// the same snapshot.
+	snap, err := store.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	tickets := ticket.FrontierOf(store, store.ListFromSnapshot(snap))
+
+	if v, _ := cmd.Flags().GetString("parent"); v != "" {
+		if p, _ := ticket.ParseNamespacedID(v); p == "" && projectFlag == "" {
+			return nil, fmt.Errorf("--parent %q must be qualified (project/id), or pass --project to say which namespace it names", v)
+		}
+		parentID, err := snap.Resolve(projectFlag, v)
+		if err != nil {
+			return nil, err
+		}
+		if p, ok := snap.Get(parentID); ok && p.Type != ticket.TypeEpic {
+			return nil, fmt.Errorf("--parent %s is type %s, not an epic", parentID, p.Type)
+		}
+		member := map[string]bool{}
+		for _, c := range snap.Children(parentID) {
+			member[c.ID] = true
+		}
+		var kept []*ticket.Ticket
+		for _, t := range tickets {
+			if member[t.ID] {
+				kept = append(kept, t)
+			}
+		}
+		tickets = kept
+	}
+
+	if projectFlag != "" {
+		var filtered []*ticket.Ticket
+		for _, t := range tickets {
+			if p, _ := ticket.ParseNamespacedID(t.ID); p == projectFlag {
+				filtered = append(filtered, t)
+			}
+		}
+		tickets = filtered
+	}
+
+	return tickets, nil
+}
+
+// hostedFrontier is the server's frontier, computed over its whole store and
+// narrowed the same way. A frontier row is metadata only, so --json reads each
+// ticket in full for the fields a local row carries.
+func hostedFrontier(cmd *cobra.Command) ([]*ticket.Ticket, error) {
+	args := map[string]any{"all_projects": true}
+	if projectFlag != "" {
+		if _, err := hostedScope(); err != nil {
+			return nil, err
+		}
+		args = map[string]any{"project": projectFlag}
+	}
+	if v, _ := cmd.Flags().GetString("parent"); v != "" {
+		if p, _ := ticket.ParseNamespacedID(v); p == "" && projectFlag == "" {
+			return nil, fmt.Errorf("--parent %q must be qualified (project/id), or pass --project to say which namespace it names", v)
+		}
+		args["parent"] = v
+	}
+	var res struct {
+		Tickets []remoteTicket `json:"tickets"`
+	}
+	if err := hosted.call("ticket_frontier", args, &res); err != nil {
+		return nil, err
+	}
+	var tickets []*ticket.Ticket
+	for _, row := range res.Tickets {
+		if jsonOutput {
+			full, err := hosted.show(row.ID)
+			if err != nil {
+				return nil, err
+			}
+			row = full
+		}
+		tickets = append(tickets, row.ticket(row.ID))
+	}
+	return tickets, nil
 }

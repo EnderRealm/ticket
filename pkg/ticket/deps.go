@@ -305,6 +305,27 @@ func BlockedFunc(store Store, tickets []*Ticket) func(*Ticket) bool {
 	}
 }
 
+// BlockedAmong answers IsBlocked against tickets alone, each under its
+// qualified ID, for a caller that holds the whole graph and no store — a
+// client of the tk server. A dep that is not among them is unresolved and
+// blocks, as a missing one does.
+func BlockedAmong(tickets []*Ticket) func(*Ticket) bool {
+	byID := make(map[string]*Ticket, len(tickets))
+	for _, t := range tickets {
+		byID[t.ID] = t
+	}
+	depOf := func(owner *Ticket, ref string) (*Ticket, error) {
+		id := qualifyRef(namespaceOf(owner.ID), ref)
+		if t, ok := byID[id]; ok {
+			return t, nil
+		}
+		return nil, fmt.Errorf("ticket %s not found", id)
+	}
+	return func(t *Ticket) bool {
+		return isBlocked(t, depOf)
+	}
+}
+
 // BlockingDeps returns the IDs of dependencies that are not
 // testing/done/closed, as the ticket spells them.
 func BlockingDeps(store Store, t *Ticket) []string {

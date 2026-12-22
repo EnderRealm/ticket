@@ -24,7 +24,7 @@ func init() {
 }
 
 func runAddNote(cmd *cobra.Command, args []string) error {
-	store := TicketStore()
+	var store *ticket.FileStore
 	id := args[0]
 
 	// A fast-fail before stdin is read, not the read the write is computed
@@ -32,8 +32,20 @@ func runAddNote(cmd *cobra.Command, args []string) error {
 	// discarded. Without it a bad ID is only discovered after the note text has
 	// been consumed — which drains a pipe the caller cannot re-send, and
 	// reports "no note provided" for what is actually a wrong ID.
-	if _, err := store.Get(id); err != nil {
-		return err
+	if hosted != nil {
+		ns, err := hostedScope()
+		if err != nil {
+			return err
+		}
+		id = hostedRef(ns, id)
+		if err := hosted.call("ticket_show", map[string]any{"id": id, "omit_notes": true}, nil); err != nil {
+			return err
+		}
+	} else {
+		store = TicketStore()
+		if _, err := store.Get(id); err != nil {
+			return err
+		}
 	}
 
 	var noteText string
@@ -56,6 +68,15 @@ func runAddNote(cmd *cobra.Command, args []string) error {
 
 	if noteText == "" {
 		return fmt.Errorf("no note provided")
+	}
+
+	if hosted != nil {
+		var r remoteTicket
+		if err := hosted.call("ticket_add_note", map[string]any{"id": id, "text": noteText}, &r); err != nil {
+			return err
+		}
+		fmt.Printf("Note added to %s\n", localID(r.ID))
+		return nil
 	}
 
 	// Through Mutate, not Get plus Update: the note is appended to whatever the

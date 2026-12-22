@@ -56,6 +56,19 @@ func runAttach(cmd *cobra.Command, args []string) error {
 	link, _ := cmd.Flags().GetString("link")
 	a := ticket.Attachment{ID: attachmentID, Role: ticket.AttachmentRole(role), Link: link}
 
+	if hosted != nil {
+		ns, err := hostedScope()
+		if err != nil {
+			return err
+		}
+		var r remoteTicket
+		if err := hosted.call("ticket_attach", map[string]any{"id": hostedRef(ns, args[0]), "action": "add", "role": role, "attachment_id": attachmentID, "link": link}, &r); err != nil {
+			return err
+		}
+		fmt.Printf("Attached %s as %s of %s\n", a.ID, a.Role, localID(r.ID))
+		return nil
+	}
+
 	t, err := ticket.Mutate(TicketStore(), args[0], func(t *ticket.Ticket) error {
 		return ticket.SetAttachment(t, a)
 	})

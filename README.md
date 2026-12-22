@@ -97,6 +97,8 @@ Shared project registry (store type, auto_link, auto_close, etc.) is stored in `
 
 `verify_timeout` bounds each of that project's verify commands, as a Go duration (`300s`, `5m`); unset it defaults to 120s. It is read from this local file only too, and a value that is not a positive duration refuses every verify command in the project rather than falling back to the default.
 
+`server` and `server_token_file` put the machine in [hosted mode](#hosted-mode-server), and are read from this local file only.
+
 `--repo` accepts a registered project name or a repository path and overrides
 project resolution for a single command. Project names resolve through the
 configured path first, before the value is treated as a filesystem path.
@@ -792,6 +794,34 @@ The guarantee covers tk's own store resolution and nothing wider. Two things are
 
 - **`ticket_create`'s `repo` argument.** It resolves a caller-supplied absolute path before any config lookup, so its write target sits outside the override by construction.
 - **Commands a ticket's `verify` lines run.** `verify_allow` defaults include `go` and `make`, and `go run pkg@version` or `make -f <file>` run code from outside the repo — code that can reach any path. The allow-list is pinned to `~/.ticket/config.yaml`, but the *directory* a verify command runs in is not: it comes from the project `path` in whichever config wins, so under the override the sandbox root names it — `make` there runs that directory's Makefile. See [What may run](#what-may-run).
+
+### Hosted mode (`server`)
+
+A machine whose `~/.ticket/config.yaml` names a `server` reads and writes production tickets through that [`tk server`](#the-graph-service-tk-server) instead of a central store of its own. It is opt-in per machine, so it is switched on machine by machine at cutover:
+
+```yaml
+server: https://tk.enderrealm.com
+server_token_file: /Users/you/.ticket/server-token   # the default
+projects:
+    myproject:
+        path: /Users/you/code/myproject
+        store: central
+        verify_timeout: 5m
+```
+
+The token file holds the bearer token the server's clients file knows by its sha256; tk refuses a token file with any group or other permission bit (`chmod 600`). The token goes in the `Authorization` header and nowhere else — never an argument, a URL or an error. `server` is an `https` URL, or `http` to a loopback address only, since the token rides on every request.
+
+What stays on the machine is what only it knows: the project paths (`tk status --json`'s `projects[].path`, which harnesses start runs in), its worktrees, and its verify policy. `tk init` in a checkout maps it to a project the server registers, in the local config alone, and creates nothing on the server.
+
+These commands run against the server, with the output, JSON shapes, IDs and exit codes they have locally: `status`, `query`, `show`, `ls`, `frontier`, `criteria`, `verify`, `land`, `pass`, `fail`, `retest`, `create`, `edit`, `add-note`, `dep` (adding an edge) and `attach`. Project selection is unchanged — `--project`, `--repo`, or the working directory through the local path mapping, git remote or directory name — and a qualified `project/id`, Root's included, reads the ticket in its own namespace. Every other command (store administration such as `sync`, `move`, `activate`, `recompute`, `audit` and `watch`, and `tk serve`) is refused, naming hosted mode. A `central_root` the machine still has is never read or written: it is a clone the server has replaced.
+
+`tk verify` reads the ticket and its criteria from the server and runs the commands here, exactly as a local run does — this machine's checkout or `--dir` worktree, its `verify_allow` and `verify_timeout`, `--check` and `--criterion` — then posts the report to `/api/verification_reports` — a `--criterion` run with its index, so the one criterion is recorded alone as it is locally. The server records it only against the criteria its `acceptance_id` names: a contract changed during the run, a store that cannot save the record, or a server that cannot be reached is `record_error` in the report (a warning on stderr without `--json`), the results stand beside it, and the exit status is the run's. `--candidate` names what was under test in the report and the record.
+
+`tk edit` clears nothing in hosted mode: the server's `ticket_edit` reads an empty value as no change, so an empty `--title`, `--description` or similar, and a `--tags` that leaves no tag once empty parts are dropped, are refused rather than ignored. `tk dep --cargo ""` is refused for the same reason.
+
+When the server cannot be reached, or answers that it is unavailable, every routed command fails, naming the server, and nothing is queued: an edit made while it is down is not made. A hosted `tk query` reads each ticket with `ticket_show`, up to eight at a time, so a listing of every namespace makes one request per ticket; the first read that fails fails the listing and the rest are cancelled. `tk show` rebuilds the document from the ticket's sections, so prose outside them and all but the last test and mark row are not shown.
+
+Under `TK_STORE_ROOT` a machine is never in hosted mode: an isolated store stays local and nothing contacts the server.
 
 ## Development
 

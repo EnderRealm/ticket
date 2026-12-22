@@ -41,78 +41,23 @@ func init() {
 }
 
 func runLs(cmd *cobra.Command, args []string) error {
-	// The listing is one namespace's or every namespace's; the parent filter
-	// below is answered off the whole graph either way.
-	var store ticket.Store
-	var snapshot func() (*ticket.Snapshot, error)
-	var listFrom func(*ticket.Snapshot) []*ticket.Ticket
-	ns := ""
 	allProjects, _ := cmd.Flags().GetBool("all-projects")
-	if allProjects {
-		ms, err := allProjectsStore()
-		if err != nil {
-			return err
-		}
-		store, snapshot, listFrom = ms, ms.Snapshot, ms.ListFromSnapshot
-	} else {
-		fs := TicketStore()
-		store, snapshot, listFrom, ns = fs, fs.Snapshot, fs.ListFromSnapshot, fs.Project
-	}
 	parentArg, _ := cmd.Flags().GetString("parent")
 	if p, _ := ticket.ParseNamespacedID(parentArg); parentArg != "" && allProjects && p == "" {
 		return fmt.Errorf("--parent %q must be qualified (project/id) with --all-projects", parentArg)
 	}
-	// With a parent, the rows come off the same snapshot that decides the
-	// membership below, so the two cannot disagree about a child written in
-	// between.
-	var tickets []*ticket.Ticket
-	var snap *ticket.Snapshot
-	var err error
-	if parentArg != "" {
-		if snap, err = snapshot(); err != nil {
-			return err
-		}
-		tickets = listFrom(snap)
-	} else if tickets, err = store.List(); err != nil {
-		return err
+	listing := lsListing
+	if hosted != nil {
+		listing = lsHostedListing
 	}
-	// Built from the whole listing, before the filters narrow it: the workflow
-	// grouping asks whether each row is blocked, and a dep naming an epic
-	// resolves through the store, which reads every ticket to derive it.
-	blocked := ticket.BlockedFunc(store, tickets)
-
-	opts, err := parseFilterFlags(cmd)
+	tickets, blocked, err := listing(allProjects, parentArg)
 	if err != nil {
 		return err
 	}
 
-	// Membership is decided by the snapshot, which places a child under its
-	// epic across namespaces by exact qualified ID — never by a suffix the
-	// listing happens to share. The listing only narrows what is shown, and
-	// says so when the narrowing hides a child.
-	if parentArg != "" {
-		parentID, err := snap.Resolve(ns, parentArg)
-		if err != nil {
-			return err
-		}
-		if p, ok := snap.Get(parentID); ok && p.Type != ticket.TypeEpic {
-			return fmt.Errorf("--parent %s is type %s, not an epic", parentID, p.Type)
-		}
-		children := snap.Children(parentID)
-		member := make(map[string]bool, len(children))
-		for _, c := range children {
-			member[c.ID] = true
-		}
-		var kept []*ticket.Ticket
-		for _, t := range tickets {
-			if member[ticket.FormatNamespacedID(ns, t.ID)] {
-				kept = append(kept, t)
-			}
-		}
-		if len(kept) < len(children) {
-			fmt.Fprintf(os.Stderr, "children of %s: %d across namespaces, %d in %s (--all-projects lists them all)\n", parentID, len(children), len(kept), ns)
-		}
-		tickets = kept
+	opts, err := parseFilterFlags(cmd)
+	if err != nil {
+		return err
 	}
 
 	flat, _ := cmd.Flags().GetBool("flat")
@@ -156,6 +101,143 @@ func runLs(cmd *cobra.Command, args []string) error {
 	ticket.SortByStatusPriorityID(tickets)
 	newTableWriter().Print(tickets)
 	return nil
+}
+
+// lsListing is the listing tk ls narrows: one namespace's tickets or every
+// namespace's, kept to the epic's children under --parent, and whether each
+// is blocked.
+func lsListing(allProjects bool, parentArg string) ([]*ticket.Ticket, func(*ticket.Ticket) bool, error) {
+	// The listing is one namespace's or every namespace's; the parent filter
+	// below is answered off the whole graph either way.
+	var store ticket.Store
+	var snapshot func() (*ticket.Snapshot, error)
+	var listFrom func(*ticket.Snapshot) []*ticket.Ticket
+	ns := ""
+	if allProjects {
+		ms, err := allProjectsStore()
+		if err != nil {
+			return nil, nil, err
+		}
+		store, snapshot, listFrom = ms, ms.Snapshot, ms.ListFromSnapshot
+	} else {
+		fs := TicketStore()
+		store, snapshot, listFrom, ns = fs, fs.Snapshot, fs.ListFromSnapshot, fs.Project
+	}
+	// With a parent, the rows come off the same snapshot that decides the
+	// membership below, so the two cannot disagree about a child written in
+	// between.
+	var tickets []*ticket.Ticket
+	var snap *ticket.Snapshot
+	var err error
+	if parentArg != "" {
+		if snap, err = snapshot(); err != nil {
+			return nil, nil, err
+		}
+		tickets = listFrom(snap)
+	} else if tickets, err = store.List(); err != nil {
+		return nil, nil, err
+	}
+	// Built from the whole listing, before the filters narrow it: the workflow
+	// grouping asks whether each row is blocked, and a dep naming an epic
+	// resolves through the store, which reads every ticket to derive it.
+	blocked := ticket.BlockedFunc(store, tickets)
+
+	// Membership is decided by the snapshot, which places a child under its
+	// epic across namespaces by exact qualified ID — never by a suffix the
+	// listing happens to share. The listing only narrows what is shown, and
+	// says so when the narrowing hides a child.
+	if parentArg != "" {
+		parentID, err := snap.Resolve(ns, parentArg)
+		if err != nil {
+			return nil, nil, err
+		}
+		if p, ok := snap.Get(parentID); ok && p.Type != ticket.TypeEpic {
+			return nil, nil, fmt.Errorf("--parent %s is type %s, not an epic", parentID, p.Type)
+		}
+		children := snap.Children(parentID)
+		member := make(map[string]bool, len(children))
+		for _, c := range children {
+			member[c.ID] = true
+		}
+		var kept []*ticket.Ticket
+		for _, t := range tickets {
+			if member[ticket.FormatNamespacedID(ns, t.ID)] {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) < len(children) {
+			fmt.Fprintf(os.Stderr, "children of %s: %d across namespaces, %d in %s (--all-projects lists them all)\n", parentID, len(children), len(kept), ns)
+		}
+		tickets = kept
+	}
+	return tickets, blocked, nil
+}
+
+// lsHostedListing is lsListing off the server's graph. Membership under
+// --parent is the server's, answered by ticket_list over every namespace.
+func lsHostedListing(allProjects bool, parentArg string) ([]*ticket.Ticket, func(*ticket.Ticket) bool, error) {
+	ns := ""
+	if allProjects {
+		if projectFlag != "" {
+			return nil, nil, fmt.Errorf("--all-projects and --project conflict; pass one")
+		}
+	} else {
+		scope, err := hostedScope()
+		if err != nil {
+			return nil, nil, err
+		}
+		ns = scope
+	}
+	rows, err := hosted.graph()
+	if err != nil {
+		return nil, nil, err
+	}
+	var graph, tickets []*ticket.Ticket
+	for _, row := range rows {
+		graph = append(graph, row.ticket(row.ID))
+		if rowNS, bare := ticket.ParseNamespacedID(row.ID); allProjects {
+			tickets = append(tickets, row.ticket(row.ID))
+		} else if rowNS == ns {
+			tickets = append(tickets, row.ticket(bare))
+		}
+	}
+	// Dependencies are read relative to the ticket holding them, so the
+	// question is asked of its qualified copy.
+	blockedAmong := ticket.BlockedAmong(graph)
+	blocked := func(t *ticket.Ticket) bool {
+		q := *t
+		q.ID = hostedRef(ns, t.ID)
+		return blockedAmong(&q)
+	}
+
+	if parentArg != "" {
+		var list struct {
+			Tickets []remoteTicket `json:"tickets"`
+			Parent  struct {
+				ID            string `json:"id"`
+				ChildrenTotal int    `json:"children_total"`
+			} `json:"parent"`
+		}
+		args := map[string]any{"parent": hostedRef(ns, parentArg), "all_projects": true, "include_closed": true, "limit": 0}
+		if err := hosted.call("ticket_list", args, &list); err != nil {
+			return nil, nil, err
+		}
+		member := map[string]bool{}
+		for _, c := range list.Tickets {
+			member[c.ID] = true
+		}
+		var kept []*ticket.Ticket
+		for _, t := range tickets {
+			if member[hostedRef(ns, t.ID)] {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) < list.Parent.ChildrenTotal {
+			fmt.Fprintf(os.Stderr, "children of %s: %d across namespaces, %d in %s (--all-projects lists them all)\n", list.Parent.ID, list.Parent.ChildrenTotal, len(kept), ns)
+		}
+		tickets = kept
+	}
+	return tickets, blocked, nil
 }
 
 func printGrouped(blocked func(*ticket.Ticket) bool, tickets []*ticket.Ticket, groupBy string) error {

@@ -131,7 +131,13 @@ func applyLanding(cmd *cobra.Command, defaultNote string, req ticket.ActionReque
 		req.ActionID, _ = cmd.Flags().GetString("action-id")
 	}
 
-	res, err := ticket.ApplyAction(TicketStore(), req)
+	apply := func(req ticket.ActionRequest) (*ticket.ActionResult, error) {
+		return ticket.ApplyAction(TicketStore(), req)
+	}
+	if hosted != nil {
+		apply = applyHostedAction
+	}
+	res, err := apply(req)
 	if err != nil {
 		return err
 	}
@@ -157,4 +163,29 @@ func applyLanding(cmd *cobra.Command, defaultNote string, req ticket.ActionReque
 	}
 	fmt.Printf("%s is %s\n", res.Ticket.ID, res.Ticket.Status)
 	return nil
+}
+
+// applyHostedAction applies req through the server's ticket_apply_action,
+// which runs ApplyAction there under the caller's name.
+func applyHostedAction(req ticket.ActionRequest) (*ticket.ActionResult, error) {
+	ns, err := hostedScope()
+	if err != nil {
+		return nil, err
+	}
+	args := map[string]any{"id": hostedRef(ns, req.ID), "action_id": req.ActionID, "note": req.Note, "transition": string(req.Transition)}
+	if req.Commit != "" {
+		args["commit"] = req.Commit
+	}
+	if len(req.Checks) > 0 {
+		args["checks"] = req.Checks
+	}
+	var res struct {
+		Ticket   remoteTicket         `json:"ticket"`
+		Receipt  ticket.ActionReceipt `json:"receipt"`
+		Replayed bool                 `json:"replayed"`
+	}
+	if err := hosted.call("ticket_apply_action", args, &res); err != nil {
+		return nil, err
+	}
+	return &ticket.ActionResult{Ticket: res.Ticket.ticket(localID(res.Ticket.ID)), Receipt: res.Receipt, Replayed: res.Replayed}, nil
 }

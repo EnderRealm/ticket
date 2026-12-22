@@ -76,6 +76,9 @@ func registerEditFlags(cmd *cobra.Command) {
 }
 
 func runEdit(cmd *cobra.Command, args []string) error {
+	if hosted != nil {
+		return runEditHosted(cmd, args[0])
+	}
 	store := TicketStore()
 	id := args[0]
 
@@ -128,14 +131,7 @@ func runEdit(cmd *cobra.Command, args []string) error {
 		changed = true
 	}
 	if v, _ := cmd.Flags().GetString("tags"); cmd.Flags().Changed("tags") {
-		var tags []string
-		for _, tag := range strings.Split(v, ",") {
-			tag = strings.TrimSpace(tag)
-			if tag != "" {
-				tags = append(tags, tag)
-			}
-		}
-		t.Tags = tags
+		t.Tags = splitTags(v)
 		changed = true
 	}
 
@@ -241,6 +237,126 @@ func runEdit(cmd *cobra.Command, args []string) error {
 		}
 	}
 	return nil
+}
+
+// editHostedFields are the edit flags ticket_edit takes as plain strings,
+// by the argument each sets. ticket_edit reads an empty string as no change,
+// so an empty value for one of these, which a local edit writes, is refused.
+var editHostedFields = []struct{ flag, arg string }{
+	{"title", "title"}, {"status", "status"}, {"type", "type"}, {"external-ref", "external_ref"},
+	{"branch", "branch"}, {"description", "description"}, {"design", "design"},
+	{"acceptance", "acceptance"}, {"test-results", "test_results"}, {"workflow-kind", "workflow_kind"},
+}
+
+// runEditHosted is runEdit through ticket_edit, with --note through
+// ticket_add_note after it.
+func runEditHosted(cmd *cobra.Command, id string) error {
+	ns, err := hostedScope()
+	if err != nil {
+		return err
+	}
+	id = hostedRef(ns, id)
+	f := cmd.Flags()
+	edit := map[string]any{}
+	for _, field := range editHostedFields {
+		if v, _ := f.GetString(field.flag); f.Changed(field.flag) {
+			if v == "" {
+				return fmt.Errorf("--%s \"\" does not run in hosted mode: the server's ticket_edit reads an empty value as no change", field.flag)
+			}
+			edit[field.arg] = v
+		}
+	}
+	// Split as a local edit splits them: ticket_edit keeps an empty part as an
+	// empty tag, and reads an empty list as no change.
+	if v, _ := f.GetString("tags"); f.Changed("tags") {
+		tags := splitTags(v)
+		if len(tags) == 0 {
+			return fmt.Errorf("--tags %q does not run in hosted mode: it leaves no tags, and the server's ticket_edit reads an empty value as no change", v)
+		}
+		edit["tags"] = strings.Join(tags, ",")
+	}
+	if v, _ := f.GetString("priority"); f.Changed("priority") {
+		var p int
+		if _, err := fmt.Sscanf(v, "%d", &p); err != nil {
+			return fmt.Errorf("invalid priority %q", v)
+		}
+		edit["priority"] = p
+	}
+	if v, _ := f.GetString("parent"); f.Changed("parent") {
+		edit["parent"] = v
+	}
+	if v, _ := f.GetString("machine"); f.Changed("machine") {
+		edit["machine"] = v
+	}
+	if f.Changed("how") {
+		edit["how"] = append([]string{}, lineFlag(cmd, "how")...)
+	}
+	if f.Changed("command") {
+		edit["commands"] = append([]string{}, lineFlag(cmd, "command")...)
+	}
+	// A blank value removes the key, which ticket_edit's maps say the same way.
+	if sets, _ := f.GetStringArray("set"); f.Changed("set") {
+		m := map[string]string{}
+		for _, s := range sets {
+			key, value, err := parseSetFlag(s)
+			if err != nil {
+				return err
+			}
+			m[key] = value
+		}
+		edit["set"] = m
+	}
+	if outputs, _ := f.GetStringArray("output"); f.Changed("output") {
+		m := map[string]string{}
+		for _, o := range outputs {
+			key, value, err := parseOutputFlag(o)
+			if err != nil {
+				return err
+			}
+			m[key] = value
+		}
+		edit["outputs"] = m
+	}
+	note, _ := f.GetString("note")
+	if len(edit) == 0 && !f.Changed("note") {
+		return fmt.Errorf("no options provided")
+	}
+
+	var r remoteTicket
+	if len(edit) > 0 {
+		edit["id"] = id
+		if err := hosted.call("ticket_edit", edit, &r); err != nil {
+			return err
+		}
+	}
+	if f.Changed("note") {
+		edited := r.ID
+		if err := hosted.call("ticket_add_note", map[string]any{"id": id, "text": note}, &r); err != nil {
+			if edited != "" {
+				return fmt.Errorf("updated %s, but the note was not added: %w", localID(edited), err)
+			}
+			return err
+		}
+	}
+	fmt.Printf("Updated %s%s\n", localID(r.ID), ticket.ClosedChildrenNote(r.ClosedChildren))
+	for _, w := range []string{r.UnparsedAcceptanceWarning, r.ShellSyntaxWarning, r.TwoMarkersWarning} {
+		if w != "" {
+			fmt.Fprintln(os.Stderr, w)
+		}
+	}
+	return nil
+}
+
+// splitTags is a --tags value as tags: split on commas, trimmed, with empty
+// parts dropped.
+func splitTags(v string) []string {
+	var tags []string
+	for _, tag := range strings.Split(v, ",") {
+		if tag = strings.TrimSpace(tag); tag != "" {
+			tags = append(tags, tag)
+		}
+	}
+	return tags
 }
 
 // lineFlag reads a repeatable --how or --command flag in the order given. Each

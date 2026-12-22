@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -139,6 +140,36 @@ func toSummaryJSON(t *ticket.Ticket) ticketSummaryJSON {
 // serving the same graph so the two cannot drift apart.
 func Summary(t *ticket.Ticket) json.Marshaler {
 	return toSummaryJSON(t)
+}
+
+// ResponseKeys is every top-level key a ticket in a tool response carries
+// beside the ticket's extra fields, which are flattened in among them: the
+// ticket_show, ticket_list and write-tool keys. A client turning a response
+// back into a ticket reads every other string-valued key as an extra field.
+// Derived from the response types so the set cannot drift from them.
+func ResponseKeys() map[string]bool {
+	keys := map[string]bool{}
+	for _, v := range []any{ticketJSON{}, ticketSummaryJSON{}, showExtras{}} {
+		jsonKeys(reflect.TypeOf(v), keys)
+	}
+	return keys
+}
+
+func jsonKeys(t reflect.Type, keys map[string]bool) {
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.Anonymous {
+			ft := f.Type
+			if ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			jsonKeys(ft, keys)
+			continue
+		}
+		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "" && name != "-" {
+			keys[name] = true
+		}
+	}
 }
 
 // lifecycleTimes formats a ticket's last-write and terminal-entry times. A zero

@@ -163,7 +163,11 @@ func toQueryJSON(t *ticket.Ticket) ticketJSON {
 }
 
 func runQuery(cmd *cobra.Command, args []string) error {
-	tickets, err := listingFor(cmd)
+	listing := listingFor
+	if hosted != nil {
+		listing = hostedListingFor
+	}
+	tickets, err := listing(cmd)
 	if err != nil {
 		return err
 	}

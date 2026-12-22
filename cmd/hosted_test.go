@@ -1,0 +1,880 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/EnderRealm/ticket/v8/internal/project"
+	"github.com/EnderRealm/ticket/v8/internal/server"
+	"github.com/EnderRealm/ticket/v8/pkg/ticket"
+	"gopkg.in/yaml.v3"
+)
+
+// The hosted-mode tests run the CLI as its own process — a client machine with
+// its own HOME, config and checkouts — against a real tk server in this one,
+// serving a store that lives elsewhere. The service host also has its own HOME
+// and checkouts, so a local tk run there against the same store is the oracle
+// the hosted output is held to, and a file written in the wrong checkout shows.
+
+// TestHostedCLIHelper is the client process: it runs tk with the arguments
+// after "--", as the machine whose HOME TK_HOSTED_HOME names.
+func TestHostedCLIHelper(t *testing.T) {
+	if os.Getenv("TK_HOSTED_CLI_HELPER") != "1" {
+		return
+	}
+	// TestMain isolates HOME for every test process; this one is the client's.
+	os.Setenv("HOME", os.Getenv("TK_HOSTED_HOME"))
+	rootCmd.SetArgs(os.Args[slices.Index(os.Args, "--")+1:])
+	Execute()
+	os.Exit(0)
+}
+
+type hostedFixture struct {
+	t *testing.T
+	// The service host: its HOME (config naming the central root), the
+	// central root the server serves, and its own checkouts.
+	serviceHome string
+	root        string
+	serviceRepo map[string]string
+	url         string
+}
+
+// tkRun is one CLI process's outcome.
+type tkRun struct {
+	stdout, stderr string
+	code           int
+}
+
+// newHostedFixture starts a tk server over a fresh store holding alpha and
+// beta, registered on the service host with checkouts there, and Root.
+// Clients alice (the owner) and bob are admitted.
+func newHostedFixture(t *testing.T) *hostedFixture {
+	t.Helper()
+	f := &hostedFixture{t: t, serviceHome: t.TempDir(), root: t.TempDir(), serviceRepo: map[string]string{}}
+	t.Setenv("HOME", f.serviceHome)
+	t.Setenv(project.StoreRootEnv, "")
+	os.Unsetenv(project.StoreRootEnv)
+	t.Setenv("TMPDIR", t.TempDir())
+
+	cfg := project.Config{CentralRoot: f.root, VerifyAllow: []string{"touch", "cat", "sh", "chmod"}, Projects: map[string]project.ProjectConfig{}}
+	for _, ns := range []string{"alpha", "beta"} {
+		f.serviceRepo[ns] = checkout(t, "service "+ns)
+		cfg.Projects[ns] = project.ProjectConfig{Path: f.serviceRepo[ns], Store: "central"}
+		if err := os.MkdirAll(filepath.Join(f.root, "tickets", ns), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := project.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ticket.CatalogPath(f.root), []byte("required_features: [root-namespace, cross-project-parents]\nnamespaces:\n  _root: {kind: root}\n  alpha: {kind: project}\n  beta: {kind: project}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.root, "tickets", project.RootNamespace), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	clients := filepath.Join(t.TempDir(), "clients.yaml")
+	var b strings.Builder
+	b.WriteString("clients:\n")
+	for _, c := range []struct {
+		name  string
+		owner bool
+	}{{"alice", true}, {"bob", false}} {
+		sum := sha256.Sum256([]byte(c.name + "-token"))
+		fmt.Fprintf(&b, "  - name: %s\n    owner: %t\n    token_sha256: %s\n", c.name, c.owner, hex.EncodeToString(sum[:]))
+	}
+	if err := os.WriteFile(clients, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cl, err := server.LoadClients(clients)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.url = "http://" + ln.Addr().String()
+	log.SetOutput(io.Discard)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	live := ticket.NewLive(ticket.NewMultiStore(filepath.Join(f.root, "tickets")))
+	go func() { done <- server.Serve(ctx, live, f.root, cl, ln) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		log.SetOutput(os.Stderr)
+	})
+	return f
+}
+
+// checkout is a git repository whose checkout.txt says whose it is.
+func checkout(t *testing.T, whose string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	runGit(t, dir, "init", "-q")
+	runGit(t, dir, "config", "user.email", "test@test.com")
+	runGit(t, dir, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, "checkout.txt"), []byte(whose+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "add", "checkout.txt")
+	runGit(t, dir, "commit", "-q", "-m", "checkout")
+	return dir
+}
+
+// store is the service host's store for a namespace, for seeding tickets.
+func (f *hostedFixture) store(ns string) *ticket.FileStore {
+	return ticket.NewProjectFileStore(filepath.Join(f.root, "tickets", ns), ns)
+}
+
+func (f *hostedFixture) seed(ns string, tk *ticket.Ticket) {
+	f.t.Helper()
+	if tk.Created.IsZero() {
+		tk.Created = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	}
+	if tk.Status == "" {
+		tk.Status = ticket.StatusReady
+	}
+	if tk.Type == "" {
+		tk.Type = ticket.TypeFeature
+	}
+	if tk.Priority == 0 {
+		tk.Priority = 2
+	}
+	if tk.Deps == nil {
+		tk.Deps = []string{}
+	}
+	if tk.Links == nil {
+		tk.Links = []string{}
+	}
+	if err := f.store(ns).Create(tk); err != nil {
+		f.t.Fatalf("seed %s/%s: %v", ns, tk.ID, err)
+	}
+}
+
+// client writes a client machine's HOME: hosted mode against the fixture's
+// server under token, and a checkout mapped for each project named. extra is
+// merged into its config.
+func (f *hostedFixture) client(token string, checkouts map[string]string, extra project.Config) string {
+	f.t.Helper()
+	home := f.t.TempDir()
+	cfg := extra
+	cfg.Server = f.url
+	if cfg.Projects == nil {
+		cfg.Projects = map[string]project.ProjectConfig{}
+	}
+	for ns, dir := range checkouts {
+		p := cfg.Projects[ns]
+		p.Path, p.Store = dir, "central"
+		cfg.Projects[ns] = p
+	}
+	writeClientConfig(f.t, home, cfg)
+	if err := os.WriteFile(filepath.Join(home, ".ticket", "server-token"), []byte(token+"\n"), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	return home
+}
+
+func writeClientConfig(t *testing.T, home string, cfg project.Config) {
+	t.Helper()
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".ticket"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ticket", "config.yaml"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tk runs the CLI as the machine whose HOME is home, in dir, with env added.
+func tk(t *testing.T, home, dir string, env []string, args ...string) tkRun {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestHostedCLIHelper$", "--"}, args...)...)
+	cmd.Dir = dir
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, project.StoreRootEnv+"=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, "TK_HOSTED_CLI_HELPER=1", "TK_HOSTED_HOME="+home)
+	cmd.Env = append(cmd.Env, env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	code := 0
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		code = exit.ExitCode()
+	} else if err != nil {
+		t.Fatalf("tk %s: %v", strings.Join(args, " "), err)
+	}
+	return tkRun{stdout: stdout.String(), stderr: stderr.String(), code: code}
+}
+
+// ok is tk that must exit 0.
+func ok(t *testing.T, home, dir string, args ...string) string {
+	t.Helper()
+	r := tk(t, home, dir, nil, args...)
+	if r.code != 0 {
+		t.Fatalf("tk %s exited %d\nstdout: %s\nstderr: %s", strings.Join(args, " "), r.code, r.stdout, r.stderr)
+	}
+	return r.stdout
+}
+
+// same runs args on the client and, as the oracle, locally on the service
+// host in its own checkout of the project, and requires identical stdout.
+func (f *hostedFixture) same(home, dir, ns string, args ...string) string {
+	f.t.Helper()
+	return f.match(home, dir, args, ns, args...)
+}
+
+// match runs clientArgs on the client and oracleArgs locally on the service
+// host in its checkout of ns, and requires identical stdout.
+func (f *hostedFixture) match(home, dir string, clientArgs []string, ns string, oracleArgs ...string) string {
+	f.t.Helper()
+	got := ok(f.t, home, dir, clientArgs...)
+	want := ok(f.t, f.serviceHome, f.serviceRepo[ns], oracleArgs...)
+	if showText(clientArgs) {
+		got, want = squeezeBlankLines(got), squeezeBlankLines(want)
+	}
+	if got != want {
+		f.t.Errorf("tk %s: hosted output differs from tk %s on the local store\nhosted:\n%s\nlocal:\n%s", strings.Join(clientArgs, " "), strings.Join(oracleArgs, " "), got, want)
+	}
+	return got
+}
+
+// showText reports whether args run tk show, whose document hosted mode
+// rebuilds from the ticket's sections: the text is the same, and the blank
+// lines around an empty description are not kept.
+func showText(args []string) bool {
+	return slices.Contains(args, "show")
+}
+
+func squeezeBlankLines(s string) string {
+	for strings.Contains(s, "\n\n\n") {
+		s = strings.ReplaceAll(s, "\n\n\n", "\n\n")
+	}
+	return strings.TrimRight(s, "\n") + "\n"
+}
+
+// seedProjects files the tickets the resolution test reads: an epic and two
+// children in alpha (one depending across into beta), beta's ticket and a
+// Root idea.
+func (f *hostedFixture) seedProjects() {
+	f.seed("beta", &ticket.Ticket{ID: "beta-b001", Title: "Beta base", Status: ticket.StatusOpen, Body: "\nBeta's own work.\n\n## Acceptance Criteria\n\n- It builds.\n  verify: make\n"})
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-e001", Title: "Alpha epic", Type: ticket.TypeEpic, Status: ticket.StatusBacklog})
+	f.seed("alpha", &ticket.Ticket{
+		ID: "alpha-a001", Title: "Alpha leaf", Parent: "alpha-e001", Deps: []string{"beta/beta-b001"},
+		Tags: []string{"cli", "hosted"}, ExternalRef: "GH-7", Priority: 1,
+		Extra: map[string]string{"component": "client"},
+		Body:  "\nWhat it is for.\n\n## Design\n\nHow it goes.\n\n## Acceptance Criteria\n\n- Marker written.\n  verify: touch marker\n- Looks right.\n  test: open it\n",
+		Notes: []ticket.Note{{Timestamp: time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC), Text: "first note"}},
+	})
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-a002", Title: "Alpha frontier", Parent: "alpha-e001"})
+	f.seed(project.RootNamespace, &ticket.Ticket{ID: "idea-r001", Title: "Root idea", Status: ticket.StatusBacklog, Body: "\nAn idea with no repository.\n"})
+}
+
+func TestHostedCLIProjectResolution(t *testing.T) {
+	f := newHostedFixture(t)
+	f.seedProjects()
+	aliceAlpha, aliceBeta := checkout(t, "alice alpha"), checkout(t, "alice beta")
+	bobAlpha := checkout(t, "bob alpha")
+	alice := f.client("alice-token", map[string]string{"alpha": aliceAlpha, "beta": aliceBeta}, project.Config{})
+	bob := f.client("bob-token", map[string]string{"alpha": bobAlpha}, project.Config{})
+
+	// No production store on either client: no central root, no tickets.
+	for _, home := range []string{alice, bob} {
+		cfg, err := os.ReadFile(filepath.Join(home, ".ticket", "config.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(cfg), "central_root") {
+			t.Fatalf("client config carries a central root:\n%s", cfg)
+		}
+	}
+
+	// Project-scoped: the checkout resolves alpha through the client's own
+	// path mapping, and the rows are alpha's, IDs bare.
+	rows := f.same(alice, aliceAlpha, "alpha", "query")
+	if !strings.Contains(rows, `"id":"alpha-a001"`) || strings.Contains(rows, "beta-b001\",\"status") {
+		t.Errorf("project-scoped query rows:\n%s", rows)
+	}
+	f.same(alice, aliceAlpha, "alpha", "query", ".priority == 1")
+	f.same(alice, aliceAlpha, "alpha", "ls")
+	f.same(alice, aliceAlpha, "alpha", "ls", "--all", "--parent", "alpha-e001")
+	f.same(alice, aliceAlpha, "alpha", "frontier", "--json")
+	f.same(alice, aliceAlpha, "alpha", "frontier", "--project", "alpha")
+	f.same(alice, aliceAlpha, "alpha", "criteria", "alpha-a001", "--json")
+	f.same(alice, aliceAlpha, "alpha", "show", "alpha-a001")
+	f.same(alice, aliceAlpha, "alpha", "show", "alpha-e001")
+	f.same(alice, aliceAlpha, "alpha", "show", "alpha-a001", "--metadata")
+	// Qualified: a ticket in another namespace, named from alpha's checkout,
+	// prints as the local store prints it from that namespace.
+	f.match(alice, aliceAlpha, []string{"criteria", "beta/beta-b001", "--json"}, "beta", "--project", "beta", "criteria", "beta-b001", "--json")
+	f.match(alice, aliceAlpha, []string{"show", "beta/beta-b001"}, "beta", "--project", "beta", "show", "beta-b001")
+	f.same(alice, aliceAlpha, "alpha", "--project", "beta", "query")
+	// Root.
+	f.same(alice, aliceAlpha, "alpha", "--project", project.RootNamespace, "query")
+	f.match(alice, aliceAlpha, []string{"show", "_root/idea-r001"}, "alpha", "--project", project.RootNamespace, "show", "idea-r001")
+	// Every namespace, IDs qualified.
+	all := f.same(alice, aliceAlpha, "alpha", "query", "--all-projects")
+	for _, id := range []string{"alpha/alpha-a001", "beta/beta-b001", "_root/idea-r001"} {
+		if !strings.Contains(all, `"id":"`+id+`"`) {
+			t.Errorf("--all-projects lacks %s:\n%s", id, all)
+		}
+	}
+	f.same(alice, aliceAlpha, "alpha", "ls", "--all-projects")
+
+	// Status: the server's projects and counts, each client's own paths —
+	// what Weft starts a run in.
+	want := statusPaths(t, ok(t, f.serviceHome, f.serviceRepo["alpha"], "status", "--json"))
+	for home, paths := range map[string]map[string]string{
+		alice: {"alpha": aliceAlpha, "beta": aliceBeta},
+		bob:   {"alpha": bobAlpha, "beta": ""},
+	} {
+		got := statusPaths(t, ok(t, home, aliceAlpha, "status", "--json"))
+		for _, ns := range []string{"alpha", "beta"} {
+			if got[ns].Path != paths[ns] || got[ns].Store != "central" || got[ns].Tickets != want[ns].Tickets {
+				t.Errorf("status --json %s = %+v, want path %q, store central, %d tickets", ns, got[ns], paths[ns], want[ns].Tickets)
+			}
+		}
+	}
+
+	// A mutation by one client is what a second client reads.
+	ok(t, alice, aliceAlpha, "add-note", "alpha-a001", "noted by alice")
+	ok(t, alice, aliceAlpha, "edit", "alpha-a001", "--priority", "0", "--set", "component=server")
+	ok(t, alice, aliceAlpha, "dep", "alpha-a002", "alpha-a001")
+	// Tags split as a local edit splits them, empty parts dropped; a value
+	// that leaves none is refused rather than read as no change.
+	ok(t, alice, aliceAlpha, "edit", "alpha-a002", "--tags", " ui,, review ,")
+	if r := tk(t, alice, aliceAlpha, nil, "edit", "alpha-a002", "--tags", ","); r.code == 0 || !strings.Contains(r.stderr, "hosted mode") {
+		t.Errorf("edit --tags , exited %d: %s", r.code, r.stderr)
+	}
+	ok(t, alice, aliceAlpha, "attach", "alpha-a002", "--role", "after", "--attachment-id", "shot-1", "--link", "https://example.com/shot-1.png")
+	created := ok(t, alice, aliceAlpha, "create", "Filed by alice", "-d", "Made through the server.")
+	// The verdict ledger and the action receipt a land writes are part of
+	// what show prints, metadata included.
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-l001", Title: "Landed by alice", Body: "\n## Acceptance Criteria\n\n- Looks right.\n  test: open it\n",
+		Verdicts: []ticket.VerdictRow{{Ticket: "alpha/alpha-l001", SHA: "0123456789abcdef0123456789abcdef01234567", Class: ticket.VerdictTestVerified, Role: ticket.VerdictRoleVerifier, Evidence: "go test ./...", By: "verifier", At: "2026-12-03T10:00:00Z"}}})
+	ok(t, alice, aliceAlpha, "land", "alpha-l001", "--commit", "89abcdef0123456789abcdef0123456789abcdef")
+	for _, args := range [][]string{{"show", "alpha-l001"}, {"show", "alpha-l001", "--metadata"}} {
+		shown := f.same(bob, bobAlpha, "alpha", args...)
+		for _, want := range []string{"verdicts:", "0123456789abcdef0123456789abcdef01234567", "actions:", "89abcdef0123456789abcdef0123456789abcdef"} {
+			if !strings.Contains(shown, want) {
+				t.Errorf("tk %s lacks %q:\n%s", strings.Join(args, " "), want, shown)
+			}
+		}
+	}
+	f.same(bob, bobAlpha, "alpha", "query")
+	f.same(bob, bobAlpha, "alpha", "show", "alpha-a001")
+	rows = ok(t, bob, bobAlpha, "query")
+	// The dep is stored as the server's ticket_dep stores one: qualified.
+	for _, want := range []string{"noted by alice", `"priority":0`, `"component":"server"`, `"deps":["alpha/alpha-a001"]`, `"tags":["ui","review"]`, "shot-1", "Filed by alice"} {
+		if !strings.Contains(rows, want) {
+			t.Errorf("bob's query lacks %q after alice's writes:\n%s", want, rows)
+		}
+	}
+	if !strings.Contains(created, "title: Filed by alice") && !strings.Contains(created, "# Filed by alice") {
+		t.Errorf("create printed:\n%s", created)
+	}
+	// The server attributes the writes to the caller.
+	if note := ok(t, f.serviceHome, f.serviceRepo["alpha"], "show", "alpha-a001"); !strings.Contains(note, "noted by alice") {
+		t.Errorf("the service store lacks alice's note:\n%s", note)
+	}
+
+	// tk init on a client maps a checkout to a project the server registers,
+	// and nothing else: an unregistered name is refused.
+	bobBeta := checkout(t, "bob beta")
+	ok(t, bob, bobBeta, "init", "--project", "beta")
+	if got := statusPaths(t, ok(t, bob, bobBeta, "status", "--json")); got["beta"].Path != bobBeta {
+		t.Errorf("after tk init, bob's beta path = %q, want %q", got["beta"].Path, bobBeta)
+	}
+	f.same(bob, bobBeta, "beta", "query")
+	if r := tk(t, bob, bobBeta, nil, "init", "--project", "gamma"); r.code != 1 || !strings.Contains(r.stderr, "not registered") {
+		t.Errorf("init of a project the server does not register exited %d: %s", r.code, r.stderr)
+	}
+
+	// Exit codes: a missing ticket fails on both; a store command is refused.
+	if r := tk(t, alice, aliceAlpha, nil, "show", "nope-0000"); r.code != 1 {
+		t.Errorf("show of a missing ticket exited %d: %s", r.code, r.stderr)
+	}
+	if r := tk(t, alice, aliceAlpha, nil, "sync"); r.code != 1 || !strings.Contains(r.stderr, "hosted mode") {
+		t.Errorf("sync in hosted mode exited %d: %s", r.code, r.stderr)
+	}
+}
+
+// statusPaths is `tk status --json`'s project rows by name, as Weft reads them.
+func statusPaths(t *testing.T, out string) map[string]projectStatus {
+	t.Helper()
+	var s statusInfo
+	if err := json.Unmarshal([]byte(out), &s); err != nil {
+		t.Fatalf("status --json: %v\n%s", err, out)
+	}
+	rows := map[string]projectStatus{}
+	for _, p := range s.Projects {
+		rows[p.Name] = p
+	}
+	return rows
+}
+
+// verifyReport decodes tk verify --json.
+func verifyReport(t *testing.T, out string) ticket.VerifyReport {
+	t.Helper()
+	var r ticket.VerifyReport
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatalf("verify --json: %v\n%s", err, out)
+	}
+	return r
+}
+
+// testResults is the ticket's Test Results as the service store holds them.
+func (f *hostedFixture) testResults(ns, id string) string {
+	f.t.Helper()
+	tk, err := f.store(ns).Get(id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	_, _, _, results := ticket.BodySections(tk.Body)
+	return results
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func TestHostedCLILocalVerification(t *testing.T) {
+	f := newHostedFixture(t)
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-v001", Title: "Verified on the client", Body: "\nRuns where the code is.\n\n## Acceptance Criteria\n\n" +
+		"- The marker is written.\n  verify: touch hosted-ran\n" +
+		"- Refused by this machine's policy.\n  verify: cat checkout.txt\n" +
+		"- Bounded by this machine's timeout.\n  verify: sleep 5\n" +
+		"- A person looks.\n  test: open it\n"})
+
+	// The client allows touch and sleep and bounds alpha at one second; the
+	// service host allows cat and bounds nothing. The client's policy is the
+	// one in force.
+	main := checkout(t, "alice alpha")
+	worktree := filepath.Join(t.TempDir(), "candidate")
+	runGit(t, main, "worktree", "add", "-q", "-b", "candidate", worktree)
+	if resolved, err := filepath.EvalSymlinks(worktree); err == nil {
+		worktree = resolved
+	}
+	alice := f.client("alice-token", map[string]string{"alpha": main}, project.Config{
+		VerifyAllow: []string{"touch", "sleep"},
+		Projects:    map[string]project.ProjectConfig{"alpha": {VerifyTimeout: "1s"}},
+	})
+
+	// Check-only: nothing runs and nothing is recorded; the caller's policy
+	// decides.
+	if r := tk(t, alice, main, nil, "verify", "alpha-v001", "--criterion", "1", "--check", "--json"); r.code != 0 || verifyReport(t, r.stdout).Results[0].Status != string(ticket.VerifyRunnable) {
+		t.Errorf("--check of an allowed criterion exited %d: %s%s", r.code, r.stdout, r.stderr)
+	}
+	if r := tk(t, alice, main, nil, "verify", "alpha-v001", "--criterion", "2", "--check", "--json"); r.code != verifyRefusedExit || verifyReport(t, r.stdout).Results[0].Status != string(ticket.VerifyRefused) {
+		t.Errorf("--check of a criterion this machine's verify_allow refuses exited %d: %s%s", r.code, r.stdout, r.stderr)
+	}
+	if exists(filepath.Join(main, "hosted-ran")) || exists(filepath.Join(worktree, "hosted-ran")) {
+		t.Fatal("--check ran the command")
+	}
+	if got := f.testResults("alpha", "alpha-v001"); got != "" {
+		t.Fatalf("--check recorded a result:\n%s", got)
+	}
+
+	r := tk(t, alice, main, nil, "verify", "alpha-v001", "--dir", worktree, "--candidate", "cand-7f3a", "--json")
+	if r.code != 1 {
+		t.Fatalf("verify with a refused and a timed-out criterion exited %d, want 1: %s%s", r.code, r.stdout, r.stderr)
+	}
+	report := verifyReport(t, r.stdout)
+	want := []ticket.VerifyStatus{ticket.VerifyPass, ticket.VerifyRefused, ticket.VerifyFail, ticket.VerifyWaiting}
+	for i, res := range report.Results {
+		if res.Status != string(want[i]) {
+			t.Errorf("criterion %d is %s, want %s: %+v", i+1, res.Status, want[i], res)
+		}
+	}
+	if !strings.Contains(report.Results[2].Output, "timed out") && !strings.Contains(report.Results[2].Output, "1s") {
+		t.Errorf("the timed-out criterion's output does not name the bound: %q", report.Results[2].Output)
+	}
+	if report.ID != "alpha-v001" || report.Dir != worktree || report.Candidate != "cand-7f3a" || report.AcceptanceID == "" || report.RecordError != "" {
+		t.Errorf("report = id %q dir %q candidate %q acceptance %q record_error %q", report.ID, report.Dir, report.Candidate, report.AcceptanceID, report.RecordError)
+	}
+
+	// Only the linked worktree saw the command: not the main checkout, and
+	// not the service host's checkout of the project.
+	if !exists(filepath.Join(worktree, "hosted-ran")) {
+		t.Error("the command did not run in the linked worktree")
+	}
+	if exists(filepath.Join(main, "hosted-ran")) || exists(filepath.Join(f.serviceRepo["alpha"], "hosted-ran")) {
+		t.Error("the command's effect reached a checkout other than the worktree")
+	}
+
+	// The recorded result is on the ticket, naming the acceptance ID, the
+	// candidate and the directory the commands ran in.
+	recorded := f.testResults("alpha", "alpha-v001")
+	for _, want := range []string{"checkout " + worktree, "acceptance " + report.AcceptanceID, "candidate cand-7f3a", "- PASS (exit 0): The marker is written.", "- REFUSED (cat checkout.txt)", "- WAITING: A person looks."} {
+		if !strings.Contains(recorded, want) {
+			t.Errorf("recorded Test Results lack %q:\n%s", want, recorded)
+		}
+	}
+	criteria := ok(t, alice, main, "criteria", "alpha-v001", "--json")
+	if !strings.Contains(criteria, `"acceptance_id": "`+report.AcceptanceID+`"`) {
+		t.Errorf("the recorded acceptance ID is not the ticket's:\n%s", criteria)
+	}
+
+	// One criterion, recorded: its result alone lands on the ticket, under
+	// the whole contract's acceptance ID, with this run's provenance.
+	if err := os.Remove(filepath.Join(worktree, "hosted-ran")); err != nil {
+		t.Fatal(err)
+	}
+	r = tk(t, alice, main, nil, "verify", "alpha-v001", "--criterion", "1", "--dir", worktree, "--candidate", "cand-one", "--json")
+	if r.code != 0 {
+		t.Fatalf("verify --criterion 1 exited %d: %s%s", r.code, r.stdout, r.stderr)
+	}
+	one := verifyReport(t, r.stdout)
+	if one.RecordError != "" || len(one.Results) != 1 || one.AcceptanceID != report.AcceptanceID || one.Candidate != "cand-one" || one.Dir != worktree {
+		t.Errorf("single-criterion report = %+v", one)
+	}
+	if !exists(filepath.Join(worktree, "hosted-ran")) {
+		t.Error("the single criterion did not run in the worktree")
+	}
+	recorded = f.testResults("alpha", "alpha-v001")
+	for _, want := range []string{"checkout " + worktree, "acceptance " + report.AcceptanceID, "candidate cand-one", "- PASS (exit 0): The marker is written."} {
+		if !strings.Contains(recorded, want) {
+			t.Errorf("Test Results after verify --criterion 1 lack %q:\n%s", want, recorded)
+		}
+	}
+	if strings.Contains(recorded, "A person looks.") || strings.Contains(recorded, "cand-7f3a") {
+		t.Errorf("verify --criterion 1 recorded more than its criterion:\n%s", recorded)
+	}
+
+	// --policy reports this machine's policy for the project.
+	if policy := ok(t, alice, main, "verify", "--policy"); !strings.Contains(policy, "verify_allow: touch, sleep") || !strings.Contains(policy, "verify_timeout (alpha): 1s") {
+		t.Errorf("verify --policy:\n%s", policy)
+	}
+}
+
+func TestHostedCLIVerifyWriteback(t *testing.T) {
+	f := newHostedFixture(t)
+	projectDir := filepath.Join(f.root, "tickets", "alpha")
+	// The criterion's own command rewrites the contract on the server while
+	// the run is under way: it appends a criterion to the ticket.
+	changing := filepath.Join(projectDir, "alpha-w001.md")
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-w001", Title: "Contract changes mid-run", Body: "\n## Acceptance Criteria\n\n" +
+		"- The contract changes under the run.\n  verify: sh -c 'printf \"%s\\\\n\" \"- Added while it ran.\" >> " + changing + "'\n"})
+	// The criterion's command makes the server's project directory
+	// unwritable, so the record cannot be saved.
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-w002", Title: "Record cannot be saved", Body: "\n## Acceptance Criteria\n\n" +
+		"- The store refuses the record.\n  verify: chmod 0555 " + projectDir + "\n"})
+	t.Cleanup(func() { os.Chmod(projectDir, 0o755) })
+
+	main := checkout(t, "alice alpha")
+	alice := f.client("alice-token", map[string]string{"alpha": main}, project.Config{VerifyAllow: []string{"sh", "chmod"}})
+
+	// The command passed; the record was refused against criteria that are
+	// no longer the ticket's, and nothing old is attached to the new ones.
+	before := ok(t, alice, main, "criteria", "alpha-w001", "--json")
+	r := tk(t, alice, main, nil, "verify", "alpha-w001", "--json")
+	if r.code != 0 {
+		t.Fatalf("a passing run whose record was refused exited %d, want the run's own 0: %s%s", r.code, r.stdout, r.stderr)
+	}
+	report := verifyReport(t, r.stdout)
+	if len(report.Results) != 1 || report.Results[0].Status != string(ticket.VerifyPass) || !report.OK {
+		t.Errorf("the command's result is not reported as it ran: %+v", report)
+	}
+	if !strings.Contains(report.RecordError, "criteria") || !strings.Contains(report.RecordError, report.AcceptanceID) {
+		t.Errorf("record_error does not say the criteria changed: %q", report.RecordError)
+	}
+	after := ok(t, alice, main, "criteria", "alpha-w001", "--json")
+	if before == after || !strings.Contains(after, "Added while it ran.") {
+		t.Fatalf("the contract did not change during the run:\nbefore %s\nafter %s", before, after)
+	}
+	if got := f.testResults("alpha", "alpha-w001"); got != "" {
+		t.Errorf("a result was attached to the changed criteria:\n%s", got)
+	}
+
+	// The record cannot be saved: the run's result stands, the failure to
+	// record it is a warning beside it, and the exit code is the run's.
+	r = tk(t, alice, main, nil, "verify", "alpha-w002")
+	os.Chmod(projectDir, 0o755)
+	if r.code != 0 {
+		t.Fatalf("a passing run whose record failed exited %d, want the run's own 0: %s%s", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "PASS (exit 0) The store refuses the record.") || !strings.Contains(r.stdout, "1 pass, 0 fail") {
+		t.Errorf("the command's result is not printed:\n%s", r.stdout)
+	}
+	if !strings.Contains(r.stderr, "warning: failed to record verify results:") {
+		t.Errorf("the recording failure is not reported apart from the result:\n%s", r.stderr)
+	}
+	if got := f.testResults("alpha", "alpha-w002"); got != "" {
+		t.Errorf("a record was written although saving failed:\n%s", got)
+	}
+}
+
+// treeDigest is every file under dir with its contents, to show nothing in
+// it changed.
+func treeDigest(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		fmt.Fprintf(&b, "%s %x\n", path, sha256.Sum256(data))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+func TestHostedCLIUnavailable(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	os.Unsetenv(project.StoreRootEnv)
+
+	// An old clone of production on the client, still named by central_root,
+	// holding a ticket the server would answer for.
+	clone := t.TempDir()
+	cloneStore := ticket.NewProjectFileStore(filepath.Join(clone, "tickets", "alpha"), "alpha")
+	if err := os.MkdirAll(cloneStore.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := cloneStore.Create(&ticket.Ticket{ID: "alpha-s001", Title: "Stale title", Status: ticket.StatusReady, Type: ticket.TypeFeature, Priority: 2, Deps: []string{}, Links: []string{}, Created: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(clone, "config.yaml"), []byte("projects:\n  alpha:\n    store: central\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A server that is down: the port was bound once and is closed now.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	down := "http://" + ln.Addr().String()
+	ln.Close()
+	// And one behind a proxy that answers for it with a 502 page.
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "<html>502 Bad Gateway</html>", http.StatusBadGateway)
+	}))
+	t.Cleanup(proxy.Close)
+
+	main := checkout(t, "client alpha")
+	for _, server := range []string{down, proxy.URL} {
+		home := t.TempDir()
+		writeClientConfig(t, home, project.Config{
+			Server:      server,
+			CentralRoot: clone,
+			Projects:    map[string]project.ProjectConfig{"alpha": {Path: main, Store: "central"}},
+		})
+		if err := os.WriteFile(filepath.Join(home, ".ticket", "server-token"), []byte("alice-token"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cloneBefore, homeBefore := treeDigest(t, clone), treeDigest(t, home)
+
+		for _, args := range [][]string{
+			{"show", "alpha-s001"},
+			{"query"},
+			{"query", "--all-projects"},
+			{"ls"},
+			{"status", "--json"},
+			{"criteria", "alpha-s001"},
+			{"add-note", "alpha-s001", "queued?"},
+			{"edit", "alpha-s001", "--priority", "1"},
+			{"create", "Written while down"},
+			{"land", "alpha-s001", "--commit", "0123456789abcdef0123456789abcdef01234567"},
+			{"verify", "alpha-s001"},
+		} {
+			r := tk(t, home, main, nil, args...)
+			if r.code == 0 {
+				t.Errorf("tk %s with the server at %s unavailable exited 0:\n%s", strings.Join(args, " "), server, r.stdout)
+			}
+			if !strings.Contains(r.stderr, "tk server "+server) || !(strings.Contains(r.stderr, "unreachable") || strings.Contains(r.stderr, "unavailable")) {
+				t.Errorf("tk %s: the failure does not name the unavailable server:\n%s", strings.Join(args, " "), r.stderr)
+			}
+			if strings.Contains(r.stdout, "Stale title") {
+				t.Errorf("tk %s read the old clone:\n%s", strings.Join(args, " "), r.stdout)
+			}
+		}
+		// Nothing was written to the clone, and no edit was queued anywhere
+		// on the client.
+		if got := treeDigest(t, clone); got != cloneBefore {
+			t.Errorf("the old clone changed:\nbefore:\n%s\nafter:\n%s", cloneBefore, got)
+		}
+		if got := treeDigest(t, home); got != homeBefore {
+			t.Errorf("the client's HOME changed:\nbefore:\n%s\nafter:\n%s", homeBefore, got)
+		}
+	}
+
+	// A server that fails one read of a listing and stops answering the
+	// rest: the listing fails on that read, starts no more, and does not
+	// wait out the request timeout on the ones in flight.
+	var shows atomic.Int32
+	release := make(chan struct{})
+	stalling := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// net/http watches for the client going away only once the body is
+		// read.
+		io.Copy(io.Discard, r.Body)
+		switch r.URL.Path {
+		case "/api/status":
+			fmt.Fprint(w, `{"namespaces":["alpha"]}`)
+		case "/api/graph":
+			var rows []string
+			for i := range 40 {
+				rows = append(rows, fmt.Sprintf(`{"id":"alpha/alpha-%04d"}`, i))
+			}
+			fmt.Fprintf(w, `{"tickets":[%s]}`, strings.Join(rows, ","))
+		case "/api/ticket_show":
+			if shows.Add(1) == 1 {
+				http.Error(w, `{"error":"store unreadable","kind":"unavailable"}`, http.StatusServiceUnavailable)
+				return
+			}
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}
+	}))
+	t.Cleanup(stalling.Close)
+	t.Cleanup(func() { close(release) })
+	home := t.TempDir()
+	writeClientConfig(t, home, project.Config{Server: stalling.URL, Projects: map[string]project.ProjectConfig{"alpha": {Path: main}}})
+	if err := os.WriteFile(filepath.Join(home, ".ticket", "server-token"), []byte("alice-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	r := tk(t, home, main, nil, "query")
+	if r.code == 0 || !strings.Contains(r.stderr, "store unreadable") {
+		t.Errorf("a listing with a failed read exited %d: %s", r.code, r.stderr)
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Errorf("the listing took %s after its first read failed", elapsed)
+	}
+	if n := shows.Load(); n > hostedReads {
+		t.Errorf("%d reads started; none should start after the first failed, at most %d in flight", n, hostedReads)
+	}
+
+	// An explicit isolated store keeps working, and never contacts
+	// production even when the machine's config names a server.
+	var contacted atomic.Int32
+	recorder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contacted.Add(1)
+		http.Error(w, `{"error":"production","kind":"unavailable"}`, http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(recorder.Close)
+	home = t.TempDir()
+	writeClientConfig(t, home, project.Config{Server: recorder.URL})
+	if err := os.WriteFile(filepath.Join(home, ".ticket", "server-token"), []byte("alice-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	isolated := []string{project.StoreRootEnv + "=" + t.TempDir()}
+	sandbox := checkout(t, "sandbox")
+	for _, args := range [][]string{
+		{"init", "--yes", "--project", "sandbox"},
+		{"create", "Isolated ticket", "-d", "Stays in the sandbox."},
+		{"query"},
+		{"ls"},
+		{"status", "--json"},
+	} {
+		r := tk(t, home, sandbox, isolated, args...)
+		if r.code != 0 {
+			t.Fatalf("tk %s under %s exited %d:\n%s%s", strings.Join(args, " "), project.StoreRootEnv, r.code, r.stdout, r.stderr)
+		}
+		if args[0] == "query" && !strings.Contains(r.stdout, "Isolated ticket") {
+			t.Errorf("the isolated store does not hold the ticket created in it:\n%s", r.stdout)
+		}
+	}
+	if n := contacted.Load(); n != 0 {
+		t.Errorf("the isolated store contacted the configured server %d times", n)
+	}
+}
+
+// A machine that had a central root keeps only each project's path in its
+// local config — `store: central` was in the shared config, which a hosted
+// machine no longer reads. Adding `server:` to it must leave its checkouts
+// registered: verify runs in them, and --repo <name> resolves to them.
+func TestHostedCLIPathOnlyConfig(t *testing.T) {
+	f := newHostedFixture(t)
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-p001", Title: "Verified from a migrated machine", Body: "\n## Acceptance Criteria\n\n- The marker is written.\n  verify: touch pathonly-ran\n"})
+	f.seed("beta", &ticket.Ticket{ID: "beta-p001", Title: "Beta on a migrated machine"})
+
+	alpha, beta := checkout(t, "migrated alpha"), checkout(t, "migrated beta")
+	home := t.TempDir()
+	// gone is a leftover the server does not register.
+	gone := checkout(t, "migrated gone")
+	config := fmt.Sprintf("central_root: %s\nserver: %s\nverify_allow:\n    - touch\nprojects:\n    alpha:\n        path: %s\n    beta:\n        path: %s\n    gone:\n        path: %s\n", t.TempDir(), f.url, alpha, beta, gone)
+	if err := os.MkdirAll(filepath.Join(home, ".ticket"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ticket", "config.yaml"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ticket", "server-token"), []byte("alice-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+
+	r := tk(t, home, alpha, nil, "verify", "alpha-p001", "--json")
+	if r.code != 0 || verifyReport(t, r.stdout).RecordError != "" {
+		t.Fatalf("verify in a path-only checkout exited %d: %s%s", r.code, r.stdout, r.stderr)
+	}
+	if !exists(filepath.Join(alpha, "pathonly-ran")) {
+		t.Error("the command did not run in the configured checkout")
+	}
+	if got := f.testResults("alpha", "alpha-p001"); !strings.Contains(got, "checkout "+alpha) {
+		t.Errorf("the record does not name the checkout:\n%s", got)
+	}
+
+	r = tk(t, home, elsewhere, nil, "verify", "alpha-p001", "--repo", "alpha", "--criterion", "1", "--check")
+	if r.code != 0 {
+		t.Errorf("verify --repo alpha from outside the checkout exited %d: %s%s", r.code, r.stdout, r.stderr)
+	}
+	f.same(home, elsewhere, "beta", "query", "--repo", "beta")
+	f.same(home, elsewhere, "beta", "show", "beta-p001", "--repo", "beta")
+
+	// Status reports the server's registrations: the mapped projects it
+	// holds are central, and the leftover it does not is listed with its
+	// path but no store, as a local machine lists an unregistered entry.
+	rows := statusPaths(t, ok(t, home, elsewhere, "status", "--json"))
+	for name, dir := range map[string]string{"alpha": alpha, "beta": beta} {
+		if rows[name].Store != "central" || rows[name].Path != dir {
+			t.Errorf("status row for %s = %+v, want store central at %s", name, rows[name], dir)
+		}
+	}
+	if rows["gone"].Store != "" || rows["gone"].Path != gone || rows["gone"].Tickets != 0 {
+		t.Errorf("status row for a project the server does not register = %+v, want no store at %s", rows["gone"], gone)
+	}
+	if text := ok(t, home, elsewhere, "status"); strings.Contains(text, "gone") && strings.Contains(text, "central") {
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "gone") && strings.Contains(line, "central") {
+				t.Errorf("status prints the unregistered project as central: %q", line)
+			}
+		}
+	}
+}

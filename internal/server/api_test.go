@@ -686,6 +686,37 @@ func TestHostedAPIVerificationReport(t *testing.T) {
 	// Malformed reports and unknown tickets are told apart.
 	criteria = mustPost(t, srv.url, clientToken, "ticket_criteria", map[string]any{"id": id})
 	report["acceptance_id"] = criteria["acceptance_id"]
+
+	// A run of one criterion names it and carries its one result, under the
+	// whole contract's acceptance_id, and is recorded alone.
+	one := map[string]any{
+		"id": id, "acceptance_id": criteria["acceptance_id"], "candidate": "one-run", "dir": "/Users/dev/worktrees/one",
+		"results": []map[string]any{{"criterion": "the docs read well", "status": "unverified"}},
+	}
+	if got := mustPost(t, srv.url, clientToken, "verification_reports?criterion=2", one); len(got["results"].([]any)) != 1 {
+		t.Errorf("single-criterion report = %v", got)
+	}
+	recorded, _ = mustPost(t, srv.url, ownerToken, "ticket_show", map[string]any{"id": id})["test_results"].(string)
+	for _, want := range []string{"checkout /Users/dev/worktrees/one; acceptance " + criteria["acceptance_id"].(string) + "; candidate one-run", "- UNVERIFIED: the docs read well"} {
+		if !strings.Contains(recorded, want) {
+			t.Errorf("Test Results after a single-criterion report lack %q:\n%s", want, recorded)
+		}
+	}
+	if strings.Contains(recorded, "the marker is written") || strings.Contains(recorded, "a third thing") {
+		t.Errorf("a single-criterion report recorded other criteria:\n%s", recorded)
+	}
+	for q, want := range map[string]int{"criterion=0": http.StatusBadRequest, "criterion=x": http.StatusBadRequest, "criterion=4": http.StatusUnprocessableEntity} {
+		status, _ := apiPost(t, srv.url, clientToken, "verification_reports?"+q, one)
+		if status != want {
+			t.Errorf("%s answered %d, want %d", q, status, want)
+		}
+	}
+	status, body = apiPost(t, srv.url, clientToken, "verification_reports?criterion=1", report)
+	wantError(t, "two results for one criterion", status, body, http.StatusUnprocessableEntity, kindRefused)
+	one["acceptance_id"] = acceptanceID
+	status, body = apiPost(t, srv.url, clientToken, "verification_reports?criterion=1", one)
+	wantError(t, "single-criterion report on changed criteria", status, body, http.StatusConflict, kindCriteriaChanged)
+
 	status, body = apiPost(t, srv.url, clientToken, "verification_reports", report)
 	wantError(t, "two results for three criteria", status, body, http.StatusUnprocessableEntity, kindRefused)
 	report["id"] = "loom/nope-0000"

@@ -46,6 +46,10 @@ func runDep(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("usage: tk dep <id> <dep-id>")
 	}
 
+	if hosted != nil {
+		return runDepHosted(cmd, args[0], args[1])
+	}
+
 	store := TicketStore()
 	id, depID := args[0], args[1]
 
@@ -96,6 +100,39 @@ func runDep(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	fmt.Printf("Added dependency: %s -> %s\n", t.ID, depRef)
+	return nil
+}
+
+// runDepHosted is runDep against the server. The server stores the edge in
+// its own ID form; the line printed is the one a local run prints.
+func runDepHosted(cmd *cobra.Command, id, depID string) error {
+	cargo, _ := cmd.Flags().GetString("cargo")
+	cargo = strings.TrimSpace(cargo)
+	if cmd.Flags().Changed("cargo") && cargo == "" {
+		return fmt.Errorf("--cargo \"\" does not run in hosted mode: the server's ticket_dep cannot clear an edge's cargo")
+	}
+	ns, err := hostedScope()
+	if err != nil {
+		return err
+	}
+	dep, err := hosted.show(hostedRef(ns, depID))
+	if err != nil {
+		return err
+	}
+	var r remoteTicket
+	if err := hosted.call("ticket_dep", map[string]any{"id": hostedRef(ns, id), "dep_id": dep.ID, "action": "add", "cargo": cargo}, &r); err != nil {
+		return err
+	}
+	owner, _ := ticket.ParseNamespacedID(r.ID)
+	depRef := dep.ID
+	if depNS, bare := ticket.ParseNamespacedID(dep.ID); depNS == owner {
+		depRef = bare
+	}
+	if cargo != "" {
+		fmt.Printf("Added dependency: %s -> %s (carries: %s)\n", localID(r.ID), depRef, cargo)
+		return nil
+	}
+	fmt.Printf("Added dependency: %s -> %s\n", localID(r.ID), depRef)
 	return nil
 }
 

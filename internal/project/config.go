@@ -40,6 +40,12 @@ type Config struct {
 	// store kind is what ticket/remove-local-tickets-3d72 removed.
 	DefaultStore string `yaml:"default_store,omitempty" json:"default_store,omitempty"`
 	SyncInterval string `yaml:"sync_interval,omitempty" json:"sync_interval,omitempty"`
+	// Server is the tk server this machine's CLI routes to (hosted mode), and
+	// ServerTokenFile the file holding its bearer token. Local-only: read them
+	// via project.HostedConfig, which answers from the machine owner's own
+	// config.
+	Server          string `yaml:"server,omitempty" json:"server,omitempty"`
+	ServerTokenFile string `yaml:"server_token_file,omitempty" json:"server_token_file,omitempty"`
 	// VerifyAllow: read it via project.VerifyAllow(). The value here is the merged
 	// one, whose local half is the override root's config under TK_STORE_ROOT, and
 	// it exists for Save's round-trip only — never as a read path, because the list
@@ -190,7 +196,20 @@ func Load() (Config, error) {
 		shared = Config{Projects: map[string]ProjectConfig{}}
 	}
 
-	return mergeConfigs(local, shared), nil
+	merged := mergeConfigs(local, shared)
+	if _, overridden, _ := StoreRootOverride(); !overridden && merged.Server != "" {
+		// A hosted machine reads no shared config, which is where `store:
+		// central` was kept while it had a central root, so its local entries
+		// carry a path alone. The project is registered on the server; a path
+		// here is this machine's checkout of it.
+		for name, p := range merged.Projects {
+			if p.Path != "" && p.Store == "" {
+				p.Store = "central"
+				merged.Projects[name] = p
+			}
+		}
+	}
+	return merged, nil
 }
 
 // LoadFor is Load with centralRoot standing in for a central root the local
@@ -489,7 +508,8 @@ func VerifyTimeout(cfg Config, name string) (time.Duration, error) {
 // CentralStoreRoot returns the central ticket store root directory, or the
 // TK_STORE_ROOT override when set — which is answered without reading any
 // config file, so no configured store is touched.
-// Returns an error if central_root is not configured — run `tk init` first.
+// Returns an error if central_root is not configured — run `tk init` first —
+// and on a hosted machine, whose store is the server.
 func CentralStoreRoot() (string, error) {
 	if root, ok, err := StoreRootOverride(); ok {
 		return root, err
@@ -497,6 +517,9 @@ func CentralStoreRoot() (string, error) {
 	local, err := loadLocalOnly()
 	if err != nil {
 		return "", fmt.Errorf("tk is not configured: %w", err)
+	}
+	if local.Server != "" {
+		return "", fmt.Errorf("this machine is in hosted mode (server %s): its tickets are on the server, and no central store here is read", local.Server)
 	}
 	if local.CentralRoot == "" || !filepath.IsAbs(local.CentralRoot) {
 		return "", fmt.Errorf("central_root is not configured. Run `tk init` to get started")
@@ -559,12 +582,19 @@ func loadFile(path string) (Config, error) {
 }
 
 // centralStoreRootFromLocal extracts central_root from a config, or returns the
-// TK_STORE_ROOT override when set — the shared config lives under whichever root
-// wins, so an isolated run must not read or write the configured store's.
-// Returns empty string if not configured.
+// TK_STORE_ROOT override when set — the shared config lives under whichever
+// root wins, so an isolated run must not read or write the configured store's.
+// A hosted machine has no central root here, so it returns "" for one, as it
+// does when none is configured.
 func centralStoreRootFromLocal(cfg Config) (string, error) {
 	if root, ok, err := StoreRootOverride(); ok {
 		return root, err
+	}
+	// A hosted machine's central_root, if it still has one, is a clone the
+	// server has replaced: neither its shared config nor its tickets are read
+	// or written.
+	if cfg.Server != "" {
+		return "", nil
 	}
 	if cfg.CentralRoot != "" && filepath.IsAbs(cfg.CentralRoot) {
 		return cfg.CentralRoot, nil
@@ -584,6 +614,9 @@ func mergeConfigs(local, shared Config) Config {
 		DefaultStore: local.DefaultStore,
 		SyncInterval: local.SyncInterval,
 		VerifyAllow:  local.VerifyAllow,
+
+		Server:          local.Server,
+		ServerTokenFile: local.ServerTokenFile,
 
 		JournalDefaultsMigrated: shared.JournalDefaultsMigrated,
 
@@ -634,7 +667,11 @@ func saveLocal(cfg Config, hasShared bool) error {
 		DefaultStore: cfg.DefaultStore,
 		SyncInterval: cfg.SyncInterval,
 		VerifyAllow:  cfg.VerifyAllow,
-		Projects:     map[string]ProjectConfig{},
+
+		Server:          cfg.Server,
+		ServerTokenFile: cfg.ServerTokenFile,
+
+		Projects: map[string]ProjectConfig{},
 	}
 
 	for name, p := range cfg.Projects {

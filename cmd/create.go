@@ -77,7 +77,6 @@ func runCreate(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("not inside a registered project: pass --project <namespace> to choose the destination (--project %s for an idea with no repository yet), or run tk init here", project.RootNamespace)
 		}
 	}
-	store := TicketStore()
 
 	var title string
 	if len(args) > 0 {
@@ -106,15 +105,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	parent, _ := cmd.Flags().GetString("parent")
 	tagsStr, _ := cmd.Flags().GetString("tags")
 
-	var tags []string
-	if tagsStr != "" {
-		for _, t := range strings.Split(tagsStr, ",") {
-			t = strings.TrimSpace(t)
-			if t != "" {
-				tags = append(tags, t)
-			}
-		}
-	}
+	tags := splitTags(tagsStr)
 
 	var body strings.Builder
 	if description != "" {
@@ -141,6 +132,15 @@ func runCreate(cmd *cobra.Command, args []string) error {
 
 	workflowKind, _ := cmd.Flags().GetString("workflow-kind")
 	machine, _ := cmd.Flags().GetString("machine")
+
+	if hosted != nil {
+		return runCreateHosted(map[string]any{
+			"title": title, "description": description, "type": typeStr, "priority": priority,
+			"parent": parent, "tags": strings.Join(tags, ","), "external_ref": externalRef, "set": extra,
+			"workflow_kind": workflowKind, "how": lineFlag(cmd, "how"), "commands": lineFlag(cmd, "command"), "machine": machine,
+		})
+	}
+	store := TicketStore()
 
 	t := &ticket.Ticket{
 		ID:           ticket.GenerateID(title),
@@ -189,4 +189,25 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	}
 
 	return showTicket(store, t.ID, false)
+}
+
+// runCreateHosted creates the ticket through ticket_create in the selected
+// namespace, reports what the server warns about, and shows it as tk create
+// does.
+func runCreateHosted(args map[string]any) error {
+	ns, err := hostedScope()
+	if err != nil {
+		return err
+	}
+	args["project"] = ns
+	var r remoteTicket
+	if err := hosted.call("ticket_create", args, &r); err != nil {
+		return err
+	}
+	for _, w := range []string{r.UnparsedAcceptanceWarning, r.ShellSyntaxWarning, r.TwoMarkersWarning, r.SimilarTicketsWarning} {
+		if w != "" {
+			fmt.Fprintln(os.Stderr, w)
+		}
+	}
+	return showHosted(ns, r.ID, false)
 }

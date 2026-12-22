@@ -144,6 +144,10 @@ func init() {
 
 	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		if gateExempt[cmd.Name()] {
+			// tk init maps a checkout to a server project in hosted mode.
+			if cmd == initCmd {
+				return startHosted(cmd)
+			}
 			return nil
 		}
 		// Before the config gate and before any store resolution: IsConfigured
@@ -162,6 +166,16 @@ func init() {
 				cmd.SilenceUsage = true
 				return err
 			}
+		}
+		// Hosted mode decides before the local store is looked for: a machine
+		// routed to a server has none, and one that still has a clone must not
+		// read it.
+		if err := startHosted(cmd); err != nil {
+			cmd.SilenceUsage = true
+			return err
+		}
+		if hosted != nil {
+			return nil
 		}
 		if !project.IsConfigured() {
 			cmd.SilenceUsage = true

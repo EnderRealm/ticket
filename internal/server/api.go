@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -474,6 +475,11 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 // parameter: a bare id is qualified with it, and a qualified id in another
 // namespace is refused. Without it a bare id is resolved across every project,
 // and one that names tickets in several is refused as ambiguous.
+//
+// A run of one criterion (tk verify --criterion) names it, 1-based in
+// ticket_criteria's order, in the `criterion` query parameter and carries that
+// one result; it is recorded alone, as tk verify records it locally, under the
+// whole contract's acceptance_id.
 func (a *api) verificationReport(w http.ResponseWriter, r *http.Request) {
 	caller, _ := CallerFrom(r.Context())
 	dec := json.NewDecoder(r.Body)
@@ -501,6 +507,15 @@ func (a *api) verificationReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	single := 0
+	if v := r.URL.Query().Get("criterion"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			writeError(w, http.StatusBadRequest, kindBadRequest, fmt.Sprintf("criterion %q is not a 1-based criterion index", v))
+			return
+		}
+		single = n
+	}
 	if _, ok := a.snapshot(w); !ok {
 		return
 	}
@@ -521,11 +536,24 @@ func (a *api) verificationReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, kindCriteriaChanged, (&ticket.CriteriaChangedError{ID: t.ID, Ran: req.AcceptanceID, Now: now}).Error())
 		return
 	}
-	if len(req.Results) != len(criteria) {
-		writeError(w, http.StatusUnprocessableEntity, kindRefused, fmt.Sprintf("%d results for %d criteria: report one result per criterion, in ticket_criteria's order", len(req.Results), len(criteria)))
+	// ran is the criteria the report's results are for, in order.
+	ran := criteria
+	if single > 0 {
+		if single > len(criteria) {
+			writeError(w, http.StatusUnprocessableEntity, kindRefused, fmt.Sprintf("criterion %d is out of range: %s has %d criteria", single, t.ID, len(criteria)))
+			return
+		}
+		ran = criteria[single-1 : single]
+	}
+	if len(req.Results) != len(ran) {
+		if single > 0 {
+			writeError(w, http.StatusUnprocessableEntity, kindRefused, fmt.Sprintf("%d results for criterion %d: report its one result", len(req.Results), single))
+		} else {
+			writeError(w, http.StatusUnprocessableEntity, kindRefused, fmt.Sprintf("%d results for %d criteria: report one result per criterion, in ticket_criteria's order", len(req.Results), len(criteria)))
+		}
 		return
 	}
-	results := make([]ticket.VerifyResult, len(criteria))
+	results := make([]ticket.VerifyResult, len(ran))
 	for i, res := range req.Results {
 		status := ticket.VerifyStatus(res.Status)
 		switch status {
@@ -534,7 +562,7 @@ func (a *api) verificationReport(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, kindBadRequest, fmt.Sprintf("result %d: status %q is not pass, fail, refused, unverified or waiting", i+1, res.Status))
 			return
 		}
-		results[i] = ticket.VerifyResult{Criterion: criteria[i], Status: status, ExitCode: res.ExitCode, Output: res.Output}
+		results[i] = ticket.VerifyResult{Criterion: ran[i], Status: status, ExitCode: res.ExitCode, Output: res.Output}
 	}
 	prov := ticket.VerifyProvenance{Dir: req.Dir, Implementation: req.Implementation, AcceptanceID: req.AcceptanceID, Candidate: req.Candidate}
 	record := ticket.FormatVerifyRecord(results, prov, time.Now())

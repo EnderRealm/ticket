@@ -32,11 +32,23 @@ func init() {
 }
 
 func runCriteria(cmd *cobra.Command, args []string) error {
-	t, err := TicketStore().Get(args[0])
-	if err != nil {
-		return err
+	var report ticket.CriteriaReport
+	if hosted != nil {
+		ns, err := hostedScope()
+		if err != nil {
+			return err
+		}
+		if err := hosted.call("ticket_criteria", map[string]any{"id": hostedRef(ns, args[0])}, &report); err != nil {
+			return err
+		}
+		report.ID = localID(report.ID)
+	} else {
+		t, err := TicketStore().Get(args[0])
+		if err != nil {
+			return err
+		}
+		report = ticket.NewCriteriaReport(t.ID, ticket.ParseCriteria(ticket.AcceptanceCriteria(t.Body)))
 	}
-	report := ticket.NewCriteriaReport(t.ID, ticket.ParseCriteria(ticket.AcceptanceCriteria(t.Body)))
 
 	if jsonOutput {
 		data, err := json.MarshalIndent(report, "", "  ")

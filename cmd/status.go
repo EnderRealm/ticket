@@ -3,14 +3,17 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/EnderRealm/ticket/v8/internal/project"
+	"github.com/EnderRealm/ticket/v8/pkg/ticket"
 	"github.com/spf13/cobra"
 )
 
@@ -27,6 +30,7 @@ func init() {
 type statusInfo struct {
 	Version      string          `json:"version"`
 	ConfigPath   string          `json:"config_path"`
+	Server       string          `json:"server,omitempty"`
 	CentralRoot  string          `json:"central_root"`
 	SharedConfig string          `json:"shared_config"`
 	DataRemote   string          `json:"data_remote"`
@@ -45,9 +49,74 @@ type projectStatus struct {
 }
 
 func runStatus(cmd *cobra.Command, args []string) error {
-	cfg, err := project.Load()
+	statusOf := localStatus
+	if hosted != nil {
+		statusOf = hostedStatus
+	}
+	info, err := statusOf()
 	if err != nil {
 		return err
+	}
+
+	if jsonOutput {
+		data, _ := json.MarshalIndent(info, "", "  ")
+		fmt.Println(string(data))
+		return nil
+	}
+
+	// Text output
+	fmt.Printf("tk %s\n", info.Version)
+	fmt.Printf("config:        %s\n", info.ConfigPath)
+	if info.Server != "" {
+		fmt.Printf("server:        %s\n", info.Server)
+	} else {
+		fmt.Printf("central root:  %s\n", info.CentralRoot)
+		fmt.Printf("shared config: %s\n", info.SharedConfig)
+		if info.DataRemote != "" {
+			fmt.Printf("data repo:     %s (%s)\n", info.DataRemote, info.DataBranch)
+		} else {
+			fmt.Printf("data repo:     no remote\n")
+		}
+		fmt.Printf("repo status:   %s\n", info.RepoStatus)
+		fmt.Printf("last sync:     %s\n", info.LastSync)
+		fmt.Printf("sync status:   %s\n", info.SyncStatus)
+	}
+
+	if len(info.Projects) > 0 {
+		fmt.Println()
+
+		// Calculate column widths
+		nameW, storeW, ticketW, pathW := 4, 5, 7, 4
+		for _, p := range info.Projects {
+			if len(p.Name) > nameW {
+				nameW = len(p.Name)
+			}
+			if len(p.Store) > storeW {
+				storeW = len(p.Store)
+			}
+			ts := fmt.Sprintf("%d", p.Tickets)
+			if len(ts) > ticketW {
+				ticketW = len(ts)
+			}
+			if len(p.Path) > pathW {
+				pathW = len(p.Path)
+			}
+		}
+
+		fmt.Printf("  %-*s  %-*s  %-*s  %s\n", nameW, "NAME", storeW, "STORE", ticketW, "TICKETS", "PATH")
+		for _, p := range info.Projects {
+			fmt.Printf("  %-*s  %-*s  %-*d  %s\n", nameW, p.Name, storeW, p.Store, ticketW, p.Tickets, p.Path)
+		}
+	}
+
+	return nil
+}
+
+// localStatus is the status of a machine holding the central store.
+func localStatus() (statusInfo, error) {
+	cfg, err := project.Load()
+	if err != nil {
+		return statusInfo{}, err
 	}
 
 	centralRoot, _ := project.CentralStoreRoot()
@@ -93,54 +162,64 @@ func runStatus(cmd *cobra.Command, args []string) error {
 		})
 	}
 
-	if jsonOutput {
-		data, _ := json.MarshalIndent(info, "", "  ")
-		fmt.Println(string(data))
-		return nil
+	return info, nil
+}
+
+// hostedStatus is the status of a machine in hosted mode: its projects are the
+// ones the server registers and the ones this machine maps a checkout for, with
+// the server's ticket counts and this machine's paths — the paths a harness
+// starts runs in.
+func hostedStatus() (statusInfo, error) {
+	cfg, err := project.Load()
+	if err != nil {
+		return statusInfo{}, err
+	}
+	cfgPath, _ := project.ConfigPath()
+	var store struct {
+		Projects     map[string]string `json:"projects"`
+		Unregistered []string          `json:"unregistered"`
+	}
+	if err := hosted.call("ticket_store_info", nil, &store); err != nil {
+		return statusInfo{}, err
+	}
+	rows, err := hosted.graph()
+	if err != nil {
+		return statusInfo{}, err
+	}
+	counts := map[string]int{}
+	for _, row := range rows {
+		ns, _ := ticket.ParseNamespacedID(row.ID)
+		counts[ns]++
 	}
 
-	// Text output
-	fmt.Printf("tk %s\n", info.Version)
-	fmt.Printf("config:        %s\n", info.ConfigPath)
-	fmt.Printf("central root:  %s\n", info.CentralRoot)
-	fmt.Printf("shared config: %s\n", info.SharedConfig)
-	if info.DataRemote != "" {
-		fmt.Printf("data repo:     %s (%s)\n", info.DataRemote, info.DataBranch)
-	} else {
-		fmt.Printf("data repo:     no remote\n")
-	}
-	fmt.Printf("repo status:   %s\n", info.RepoStatus)
-	fmt.Printf("last sync:     %s\n", info.LastSync)
-	fmt.Printf("sync status:   %s\n", info.SyncStatus)
-
-	if len(info.Projects) > 0 {
-		fmt.Println()
-
-		// Calculate column widths
-		nameW, storeW, ticketW, pathW := 4, 5, 7, 4
-		for _, p := range info.Projects {
-			if len(p.Name) > nameW {
-				nameW = len(p.Name)
-			}
-			if len(p.Store) > storeW {
-				storeW = len(p.Store)
-			}
-			ts := fmt.Sprintf("%d", p.Tickets)
-			if len(ts) > ticketW {
-				ticketW = len(ts)
-			}
-			if len(p.Path) > pathW {
-				pathW = len(p.Path)
-			}
-		}
-
-		fmt.Printf("  %-*s  %-*s  %-*s  %s\n", nameW, "NAME", storeW, "STORE", ticketW, "TICKETS", "PATH")
-		for _, p := range info.Projects {
-			fmt.Printf("  %-*s  %-*s  %-*d  %s\n", nameW, p.Name, storeW, p.Store, ticketW, p.Tickets, p.Path)
+	registered := map[string]bool{}
+	for name := range store.Projects {
+		if !slices.Contains(store.Unregistered, name) {
+			registered[name] = true
 		}
 	}
+	names := slices.Collect(maps.Keys(registered))
+	for name := range cfg.Projects {
+		if !registered[name] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
 
-	return nil
+	info := statusInfo{Version: version(), ConfigPath: cfgPath, Server: hosted.server}
+	for _, name := range names {
+		// The server's answer decides the store column: Load reads a path-only
+		// entry on a hosted machine as central, which a project the server
+		// does not register is not.
+		p := cfg.Projects[name]
+		if registered[name] {
+			p.Store = "central"
+		} else if p.Store == "central" {
+			p.Store = ""
+		}
+		info.Projects = append(info.Projects, projectStatus{Name: name, Store: p.Store, Tickets: counts[name], Path: p.Path})
+	}
+	return info, nil
 }
 
 func gitRemoteURL(gitDir string) string {

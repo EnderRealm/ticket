@@ -32,16 +32,44 @@ func init() {
 
 func runShow(cmd *cobra.Command, args []string) error {
 	metadataOnly, _ := cmd.Flags().GetBool("metadata")
-	store := TicketStore()
+	var show func(id string) error
+	if hosted != nil {
+		ns, err := hostedScope()
+		if err != nil {
+			return err
+		}
+		show = func(id string) error { return showHosted(ns, id, metadataOnly) }
+	} else {
+		store := TicketStore()
+		show = func(id string) error { return showTicket(store, id, metadataOnly) }
+	}
 	for i, id := range args {
 		if i > 0 {
 			fmt.Println()
 		}
-		if err := showTicket(store, id, metadataOnly); err != nil {
+		if err := show(id); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// showView is what tk show prints about one ticket: the ticket under the ID it
+// is shown as, and what the graph says around it.
+type showView struct {
+	t *ticket.Ticket
+	// qid is the ticket's qualified ID, and resolve finds a reference the
+	// ticket holds, read relative to its namespace.
+	qid     string
+	resolve func(ref string) (*ticket.Ticket, bool)
+	// tickets is every ticket in every namespace, qualified, for the ones
+	// that depend on this one.
+	tickets  []*ticket.Ticket
+	children []*ticket.Ticket
+	progress ticket.EpicProgress
+	// relationshipIssue is why a leaf's parent does not make it a child.
+	relationshipIssue string
+	findings          func() (ticket.Findings, error)
 }
 
 func showTicket(store *ticket.FileStore, id string, metadataOnly bool) error {
@@ -51,15 +79,7 @@ func showTicket(store *ticket.FileStore, id string, metadataOnly bool) error {
 	}
 
 	if metadataOnly {
-		// Serialize only frontmatter + title + description (no notes, relationships).
-		meta := *t
-		meta.Notes = nil
-		data, err := ticket.Serialize(&meta)
-		if err != nil {
-			return err
-		}
-		fmt.Print(sanitizeRenderedDocument(string(data)))
-		return nil
+		return printMetadata(t)
 	}
 
 	// Relationships come off the graph: every reference is resolved relative
@@ -73,9 +93,6 @@ func showTicket(store *ticket.FileStore, id string, metadataOnly bool) error {
 	}
 	ns := store.Project
 	qid := ticket.FormatNamespacedID(ns, t.ID)
-	resolve := func(ref string) (*ticket.Ticket, bool) {
-		return snap.Get(ticket.QualifyRef(ns, ref))
-	}
 	// The header comes off the same reading as everything under it: the
 	// snapshot's copy carries the derived status and the stamped relationship
 	// issue, so a child written between Get and the snapshot cannot make the
@@ -86,6 +103,86 @@ func showTicket(store *ticket.FileStore, id string, metadataOnly bool) error {
 		view.ID = t.ID
 		t = &view
 	}
+	return printShow(showView{
+		t:   t,
+		qid: qid,
+		resolve: func(ref string) (*ticket.Ticket, bool) {
+			return snap.Get(ticket.QualifyRef(ns, ref))
+		},
+		tickets:           snap.Tickets,
+		children:          snap.Children(qid),
+		progress:          snap.Progress(qid),
+		relationshipIssue: ticket.RelationshipIssue(t),
+		// Off the snapshot the sections above were already read from, so it
+		// adds no store read.
+		findings: func() (ticket.Findings, error) { return ticket.AuditorOver(store, snap).Ticket(t) },
+	})
+}
+
+// showHosted is showTicket in hosted mode: the ticket as ticket_show reports
+// it, with its children, progress and findings, and the graph for the tickets
+// around it.
+func showHosted(ns, id string, metadataOnly bool) error {
+	r, err := hosted.show(hostedRef(ns, id))
+	if err != nil {
+		return err
+	}
+	t := r.ticket(localID(r.ID))
+	if metadataOnly {
+		return printMetadata(t)
+	}
+	rows, err := hosted.graph()
+	if err != nil {
+		return err
+	}
+	byID := map[string]*ticket.Ticket{}
+	var tickets []*ticket.Ticket
+	for _, row := range rows {
+		tk := row.ticket(row.ID)
+		byID[row.ID] = tk
+		tickets = append(tickets, tk)
+	}
+	var children []*ticket.Ticket
+	for _, c := range r.Children {
+		children = append(children, c.ticket(c.ID))
+	}
+	progress := r.Counts
+	progress.Total, progress.Complete, progress.Diagnostics = r.ChildrenTotal, r.Complete, r.Diagnostics
+	findings := ticket.Findings{}
+	if r.Audit != nil {
+		findings = *r.Audit
+	}
+	owner, _ := ticket.ParseNamespacedID(r.ID)
+	return printShow(showView{
+		t:   t,
+		qid: r.ID,
+		resolve: func(ref string) (*ticket.Ticket, bool) {
+			tk, ok := byID[ticket.QualifyRef(owner, ref)]
+			return tk, ok
+		},
+		tickets:           tickets,
+		children:          children,
+		progress:          progress,
+		relationshipIssue: r.RelationshipIssue,
+		findings:          func() (ticket.Findings, error) { return findings, nil },
+	})
+}
+
+// printMetadata prints only the frontmatter, title and description: no notes
+// and no relationships.
+func printMetadata(t *ticket.Ticket) error {
+	meta := *t
+	meta.Notes = nil
+	data, err := ticket.Serialize(&meta)
+	if err != nil {
+		return err
+	}
+	fmt.Print(sanitizeRenderedDocument(string(data)))
+	return nil
+}
+
+func printShow(v showView) error {
+	t, resolve, qid := v.t, v.resolve, v.qid
 
 	// Serialize the base ticket content.
 	data, err := ticket.Serialize(t)
@@ -170,7 +267,7 @@ func showTicket(store *ticket.FileStore, id string, metadataOnly bool) error {
 	// holding it, so a dep on this ID from another namespace counts and a
 	// same-suffix dep on another project's ticket does not.
 	var blocking []*ticket.Ticket
-	for _, tk := range snap.Tickets {
+	for _, tk := range v.tickets {
 		if tk.Status == ticket.StatusDone || tk.Status == ticket.StatusTesting {
 			continue
 		}
@@ -191,9 +288,9 @@ func showTicket(store *ticket.FileStore, id string, metadataOnly bool) error {
 
 	// Children: the tickets the graph places under this epic, from every
 	// namespace, under their qualified IDs.
-	if children := snap.Children(qid); len(children) > 0 {
+	if len(v.children) > 0 {
 		fmt.Print("\n## Children\n\n")
-		for _, tk := range children {
+		for _, tk := range v.children {
 			fmt.Printf("- %s [%s] %s\n", ticket.SanitizeControl(tk.ID), tk.Status, ticket.SanitizeControl(tk.Title))
 		}
 	}
@@ -213,7 +310,7 @@ func showTicket(store *ticket.FileStore, id string, metadataOnly bool) error {
 	// Progress: the counts the epic's status was derived from, off the same
 	// snapshot, and whether that snapshot saw the whole store.
 	if t.Type == ticket.TypeEpic {
-		p := snap.Progress(qid)
+		p := v.progress
 		fmt.Print("\n## Progress\n\n")
 		fmt.Printf("children: %d — done %d, closed %d, open %d, testing %d, ready %d, backlog %d\n", p.Total, p.Done, p.Closed, p.Open, p.Testing, p.Ready, p.Backlog)
 		if p.Complete {
@@ -224,17 +321,16 @@ func showTicket(store *ticket.FileStore, id string, metadataOnly bool) error {
 				fmt.Printf("  %s\n", ticket.SanitizeControl(d))
 			}
 		}
-	} else if issue := ticket.RelationshipIssue(t); issue != "" {
+	} else if issue := v.relationshipIssue; issue != "" {
 		// Why this leaf is no epic's child and never automatically runnable.
 		fmt.Print("\n## Relationship\n\n")
 		fmt.Println(ticket.SanitizeControl(issue))
 	}
 
-	// Findings: what `tk audit` holds against this ticket, off the snapshot the
-	// sections above were already read from, so it adds no store read. Shown
-	// on done and closed tickets too — the status line already says the ticket
-	// is finished, and the reader asked about this one.
-	findings, err := ticket.AuditorOver(store, snap).Ticket(t)
+	// Findings: what `tk audit` holds against this ticket. Shown on done and
+	// closed tickets too — the status line already says the ticket is
+	// finished, and the reader asked about this one.
+	findings, err := v.findings()
 	if err != nil {
 		return err
 	}

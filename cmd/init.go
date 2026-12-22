@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,7 +37,19 @@ the rule for renaming.
 In a store whose catalog.yaml requires a feature (one tk activate has run on),
 init also catalogues the project as kind project, unless the catalog already
 lists it, and writes its tickets/<project>/.namespace marker, so the store stays
-activated. A store with no catalog is left for tk activate to catalogue.`,
+activated. A store with no catalog is left for tk activate to catalogue.
+
+Hosted mode: a machine whose ~/.ticket/config.yaml names a server (a tk
+server's https URL, or http to a loopback address) reads and writes tickets
+through it, with the bearer token in server_token_file (default
+~/.ticket/server-token, mode 0600). There init maps this checkout to a project
+the server registers, in the local config only; it creates nothing on the
+server and takes no --central-root. status, query, show, ls, frontier,
+criteria, verify, land, pass, fail, retest, create, edit, add-note, dep and
+attach run against the server; every other command is refused, and a local
+central_root is never read. Commands run by verify still run here, in this
+machine's checkout under its verify_allow and verify_timeout, and the result is
+recorded on the server. TK_STORE_ROOT keeps a run local and off the server.`,
 	RunE: runInit,
 }
 
@@ -53,6 +66,13 @@ func runInit(cmd *cobra.Command, args []string) error {
 	projectFlag, _ := cmd.Flags().GetString("project")
 	centralRootFlag, _ := cmd.Flags().GetString("central-root")
 	yes, _ := cmd.Flags().GetBool("yes")
+
+	if hosted != nil {
+		if centralRootFlag != "" {
+			return fmt.Errorf("--central-root does not apply in hosted mode: this machine's tickets are on %s", hosted.server)
+		}
+		return runInitHosted(projectFlag)
+	}
 
 	cfg, err := project.Load()
 	if err != nil {
@@ -270,6 +290,53 @@ func runInit(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println()
 
+	return nil
+}
+
+// runInitHosted maps this checkout to a project the server registers, in the
+// local config alone: on a hosted machine init records where the project's
+// code is, which only this machine knows, and creates nothing on the server.
+func runInitHosted(explicit string) error {
+	cfg, err := project.Load()
+	if err != nil {
+		return err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	repoPath := project.DetectProjectPath(cwd)
+	name, source := project.ResolveName(cfg, repoPath, explicit)
+	if name == "" {
+		return fmt.Errorf("failed to resolve project name")
+	}
+	if project.IsRoot(name) {
+		return project.ErrRootBinding
+	}
+	var store struct {
+		Projects     map[string]string `json:"projects"`
+		Unregistered []string          `json:"unregistered"`
+	}
+	if err := hosted.call("ticket_store_info", nil, &store); err != nil {
+		return err
+	}
+	if _, ok := store.Projects[name]; !ok || slices.Contains(store.Unregistered, name) {
+		return fmt.Errorf("project %q (from %s) is not registered on %s: register it on the server's host, or pass --project with a project it registers", name, source, hosted.server)
+	}
+	p := cfg.Projects[name]
+	p.Path, p.Store = repoPath, "central"
+	cfg.UpsertProject(name, p)
+	if err := project.Save(cfg); err != nil {
+		return err
+	}
+
+	fmt.Println()
+	fmt.Println("── Setup complete ──")
+	fmt.Println()
+	fmt.Printf("  project:  %s\n", name)
+	fmt.Printf("  store:    hosted (%s)\n", hosted.server)
+	fmt.Printf("  path:     %s\n", repoPath)
+	fmt.Println()
 	return nil
 }
 

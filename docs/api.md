@@ -194,7 +194,8 @@ twice.
 ### `POST /api/verification_reports`
 
 Records a verify run made where the code is — `tk verify --json` on the caller's machine — as
-the ticket's Test Results, the record `tk verify` writes. Nothing runs on the server. The body
+the ticket's Test Results, the record `tk verify` writes. A `tk verify` in hosted mode (README,
+Hosted mode) posts its report here itself. Nothing runs on the server. The body
 is the verify report, so the CLI's output posts as it stands, with the ticket's project in the
 `project` query parameter:
 
@@ -235,9 +236,17 @@ criterion text is the ticket's own. `summary`, `ok`, `context`, `record_error` a
 rest describe the caller's machine. `id`, `acceptance_id` and `dir` are required; any other
 field is `400`.
 
+A run of one criterion — `tk verify --criterion <n>` — adds `criterion=<n>` to the query,
+1-based in `ticket_criteria`'s order, and carries that criterion's one result. `acceptance_id`
+is still the whole contract's and is checked as above; the record holds that criterion alone,
+as a local `tk verify --criterion` writes it. A value that is not a positive integer is `400
+bad_request`; one past the last criterion, or a count of results other than one, is `422
+refused`.
+
 Answers the verify report (`id`, `dir`, `acceptance_id`, `candidate`, `summary`, `ok`,
 `results`). Criteria that changed since `acceptance_id` was read are `409 criteria_changed`
-and nothing is recorded; a count of results other than the criteria's is `422 refused`; an
+and nothing is recorded; a count of results other than the criteria's (one, with `criterion`)
+is `422 refused`; an
 unknown ticket is `404 not_found`, and one whose file cannot be read is `422 unreadable`.
 
 ### `GET /api/events`

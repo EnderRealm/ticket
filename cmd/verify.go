@@ -64,6 +64,15 @@ timeout the launcher's process group is sent SIGTERM, which sudo relays, then
 SIGKILL 2s later. With --check, a runnable criterion reports the argv a run
 would exec, prefix included.
 
+--candidate names what is under test (a commit, a branch, a run) in the report
+and the recorded Test Results.
+
+In hosted mode (see tk init --help) the ticket is read from the server and the
+commands run here, as above; the report is recorded on the server, which
+refuses it when the criteria changed during the run. Either refusal, or a
+server that cannot be reached, is reported as record_error (a warning without
+--json) beside the results, and the exit status is the run's.
+
 tk verify --policy, with no ticket id, prints the verify_allow list and the
 resolved project's verify_timeout as a run would enforce them right now;
 --json for a script. An unreadable config is reported as the error with no
@@ -78,6 +87,7 @@ ticket_verify MCP tool's narrower dir -- is in docs/verify.md
 (github.com/EnderRealm/ticket).`,
 	Example: `  tk verify 5c4
   tk verify 5c4 --dir /path/to/worktree --criterion 1 --no-record
+  tk verify 5c4 --dir /path/to/worktree --candidate "$(git -C /path/to/worktree rev-parse HEAD)"
   tk verify 5c4 --criterion 2 --check
   tk verify 5c4 --criterion 1 --check --launcher sudo --launcher=-n --launcher=-u --launcher weftagent1
   tk verify --policy --json`,
@@ -92,6 +102,7 @@ var (
 	verifyCheck     bool
 	verifyPolicy    bool
 	verifyLauncher  []string
+	verifyCandidate string
 )
 
 // verifyRefusedExit is the exit code a single-criterion run reports for a
@@ -109,6 +120,7 @@ func init() {
 	f.BoolVar(&verifyNoRecord, "no-record", false, "skip writing the Test Results section")
 	f.BoolVar(&verifyCheck, "check", false, "with --criterion, report whether it would be refused without running or recording it: exit 0 runnable, 20 refused or unverified, or waiting on a person")
 	f.StringArrayVar(&verifyLauncher, "launcher", nil, "exec each command through this argv prefix, one word per use (repeat it; a word may start with -); trusted like --dir, never checked against verify_allow")
+	f.StringVar(&verifyCandidate, "candidate", "", "name what is under test (a commit, a branch, a run) in the recorded result")
 	f.BoolVar(&verifyPolicy, "policy", false, "print the verify_allow list and the project's verify_timeout this machine would enforce, without a ticket (--json for a script)")
 	rootCmd.AddCommand(verifyCmd)
 }
@@ -129,11 +141,11 @@ func runVerify(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("accepts 1 arg(s), received %d", len(args))
 	}
 
-	store, err := storeForRef(TicketStore(), args[0])
-	if err != nil {
-		return err
+	target := localVerifyTarget
+	if hosted != nil {
+		target = hostedVerifyTarget
 	}
-	t, err := store.Get(args[0])
+	t, err := target(args[0])
 	if err != nil {
 		return err
 	}
@@ -144,20 +156,21 @@ func runVerify(cmd *cobra.Command, args []string) error {
 	// has none, an unregistered project has none here, and a checkout that is
 	// gone is not stood in for by the process's working directory or by the
 	// ticket's own checkout. --dir moves an eligible run; it does not make one
-	// eligible.
+	// eligible. In hosted mode too, the checkout and the config are this
+	// machine's: only the ticket comes from the server.
 	cfg, err := project.Load()
 	if err != nil {
 		return fmt.Errorf("load ticket config: %w", err)
 	}
-	implementation := t.Extra[ticket.ImplementationField]
-	execProject, dir, err := project.VerifyTarget(cfg, store.Project, implementation)
+	implementation := t.implementation
+	execProject, dir, err := project.VerifyTarget(cfg, t.project, implementation)
 	if err != nil {
 		return err
 	}
 
-	criteria := ticket.ParseCriteria(ticket.AcceptanceCriteria(t.Body))
+	criteria := t.criteria
 	if len(criteria) == 0 {
-		return fmt.Errorf("%s has no acceptance criteria", t.ID)
+		return fmt.Errorf("%s has no acceptance criteria", t.id)
 	}
 	// The identity is of the whole contract, taken before --criterion narrows
 	// the run: a single-criterion record still says which contract it belongs to.
@@ -171,7 +184,7 @@ func runVerify(cmd *cobra.Command, args []string) error {
 	}
 	if single {
 		if verifyCriterion < 1 || verifyCriterion > len(criteria) {
-			return fmt.Errorf("--criterion %d is out of range: %s has %d criteria", verifyCriterion, t.ID, len(criteria))
+			return fmt.Errorf("--criterion %d is out of range: %s has %d criteria", verifyCriterion, t.id, len(criteria))
 		}
 		criteria = criteria[verifyCriterion-1 : verifyCriterion]
 	}
@@ -207,7 +220,7 @@ func runVerify(cmd *cobra.Command, args []string) error {
 	timeout, timeoutErr := project.VerifyTimeout(cfg, execProject)
 	policy := ticket.VerifyPolicy{Allow: allow, AllowErr: allowErr, Timeout: timeout, TimeoutErr: timeoutErr}
 	if verifyCheck {
-		return reportVerifyCheck(t.ID, ticket.CheckVerify(criteria, policy, verifyLauncher), dir, implementation, acceptanceID)
+		return reportVerifyCheck(t.id, ticket.CheckVerify(criteria, policy, verifyLauncher), dir, implementation, acceptanceID)
 	}
 	// Verification children have their own process group. Forward CLI shutdown
 	// through the runner's context and drain that group before leaving.
@@ -220,19 +233,22 @@ func runVerify(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	prov := ticket.VerifyProvenance{Dir: dir, Implementation: implementation, AcceptanceID: acceptanceID}
-	report := ticket.NewVerifyReport(t.ID, prov, results)
+	prov := ticket.VerifyProvenance{Dir: dir, Implementation: implementation, AcceptanceID: acceptanceID, Candidate: verifyCandidate}
+	report := ticket.NewVerifyReport(t.id, prov, results)
 	report.Context = vctx
 	// The kept files outlive tk: the reader opens them after it exits.
 	ticket.KeepOutputs(&report, results)
 
 	// Record after the run so a store failure degrades to a warning instead of
-	// discarding the results. RecordVerify lands the record in the body as it
-	// stands now rather than in the copy read before the run, and refuses to
-	// land it at all if the criteria changed meanwhile.
+	// discarding the results. The record lands in the body as it stands now
+	// rather than in the copy read before the run, and is refused if the
+	// criteria changed meanwhile — RecordVerify's rule, and the server's.
 	if !verifyNoRecord {
-		record := ticket.FormatVerifyRecord(results, prov, time.Now().UTC())
-		if err := ticket.RecordVerify(store, t.ID, record, acceptanceID); err != nil {
+		criterion := 0
+		if single {
+			criterion = verifyCriterion
+		}
+		if err := t.record(report, results, prov, criterion); err != nil {
 			report.RecordError = err.Error()
 		}
 	}
@@ -245,9 +261,9 @@ func runVerify(cmd *cobra.Command, args []string) error {
 		fmt.Println(string(data))
 	} else {
 		if implementation != "" {
-			fmt.Printf("verifying %s in %s (implementation %s)\n", t.ID, dir, ticket.SanitizeControl(implementation))
+			fmt.Printf("verifying %s in %s (implementation %s)\n", t.id, dir, ticket.SanitizeControl(implementation))
 		} else {
-			fmt.Printf("verifying %s in %s\n", t.ID, dir)
+			fmt.Printf("verifying %s in %s\n", t.id, dir)
 		}
 		for i, r := range results {
 			switch r.Status {
@@ -304,6 +320,67 @@ func runVerify(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// verifyTicket is the ticket a verify run checks: the ID it prints, the
+// project it is in, its criteria and implementation field, and where its
+// record is written.
+type verifyTicket struct {
+	id             string
+	project        string
+	implementation string
+	criteria       []ticket.Criterion
+	// record writes the run's record; criterion is the 1-based index of the
+	// one criterion a --criterion run covers, or 0 for a run of every one.
+	record func(report ticket.VerifyReport, results []ticket.VerifyResult, prov ticket.VerifyProvenance, criterion int) error
+}
+
+// localVerifyTarget reads the ticket from the store, in its own namespace
+// when a qualified ID names another, and records into it.
+func localVerifyTarget(id string) (verifyTicket, error) {
+	store, err := storeForRef(TicketStore(), id)
+	if err != nil {
+		return verifyTicket{}, err
+	}
+	t, err := store.Get(id)
+	if err != nil {
+		return verifyTicket{}, err
+	}
+	return verifyTicket{
+		id:             t.ID,
+		project:        store.Project,
+		implementation: t.Extra[ticket.ImplementationField],
+		criteria:       ticket.ParseCriteria(ticket.AcceptanceCriteria(t.Body)),
+		record: func(_ ticket.VerifyReport, results []ticket.VerifyResult, prov ticket.VerifyProvenance, _ int) error {
+			record := ticket.FormatVerifyRecord(results, prov, time.Now().UTC())
+			return ticket.RecordVerify(store, t.ID, record, prov.AcceptanceID)
+		},
+	}, nil
+}
+
+// hostedVerifyTarget reads the ticket from the server and records the report
+// there, through /api/verification_reports. The server records it only
+// against the criteria the report's acceptance_id names, so a contract that
+// changed while the commands ran is a record error and never a stale record.
+func hostedVerifyTarget(id string) (verifyTicket, error) {
+	ns, err := hostedScope()
+	if err != nil {
+		return verifyTicket{}, err
+	}
+	var r remoteTicket
+	if err := hosted.call("ticket_show", map[string]any{"id": hostedRef(ns, id), "omit_notes": true}, &r); err != nil {
+		return verifyTicket{}, err
+	}
+	owner, bare := ticket.ParseNamespacedID(r.ID)
+	return verifyTicket{
+		id:             bare,
+		project:        owner,
+		implementation: r.Extra[ticket.ImplementationField],
+		criteria:       ticket.ParseCriteria(r.Acceptance),
+		record: func(report ticket.VerifyReport, _ []ticket.VerifyResult, _ ticket.VerifyProvenance, criterion int) error {
+			return hosted.postVerification(owner, report, criterion)
+		},
+	}, nil
+}
+
 // reportVerifyCheck prints a --check result and maps it to the exit code: a
 // runnable criterion exits 0, and a refused, unverified or waiting one exits
 // verifyRefusedExit, the code a real run of it would give. Nothing ran, so
@@ -342,7 +419,13 @@ func reportVerifyPolicy() error {
 	// A project that does not resolve still leaves the allow-list answerable,
 	// and a config that does not load is exactly what the allow half reports, so
 	// a resolution failure is the timeout's error rather than the command's.
-	_, name, resolveErr := resolveTicketsDir()
+	var name string
+	var resolveErr error
+	if hosted != nil {
+		name, resolveErr = hostedScope()
+	} else {
+		_, name, resolveErr = resolveTicketsDir()
+	}
 	cfg, cfgErr := project.Load()
 	report := ticket.VerifyPolicyReport{
 		VerifyAllowReport:   ticket.NewVerifyAllowReport(),
