@@ -22,18 +22,26 @@ var serverCmd = &cobra.Command{
 		"--listen must be a loopback IP and port (127.0.0.1 or ::1). --clients names\n" +
 		"the clients file: a YAML list of callers, each a name and the sha256 (hex) of\n" +
 		"its bearer token, exactly one marked owner. The file must be mode 0600, and a\n" +
-		"missing or malformed one fails the start. Every /api request, the event\n" +
-		"stream included, needs Authorization: Bearer <token>; the caller's name is the\n" +
-		"source of its writes, so TK_SOURCE in the environment fails the start.\n\n" +
+		"missing or malformed one fails the start. Every /api and /mcp request, the\n" +
+		"event stream included, needs Authorization: Bearer <token>; the caller's name\n" +
+		"is the source of its writes, so TK_SOURCE in the environment fails the start.\n\n" +
 		"Endpoints: GET /healthz (no auth, no ticket data); GET /api/status,\n" +
 		"/api/graph, /api/audit and /api/events (Server-Sent Events, one event per\n" +
 		"revision); POST /api/<tool> with an MCP tool's arguments as the JSON body,\n" +
 		"answering with that tool's result (ticket_verify and its status and cancel\n" +
 		"are not served); POST /api/verification_reports to record a verify run made\n" +
-		"elsewhere. Errors are {\"error\", \"kind\"} with an HTTP status; docs/api.md\n" +
-		"has the contract. Store resolution is serve's, TK_STORE_ROOT included. It runs\n" +
-		"no sync and no journal watch. Start, stop, every graph rebuild and every\n" +
-		"request's caller are logged to stderr; tokens never are.",
+		"elsewhere. Errors are {\"error\", \"kind\"} with an HTTP status.\n\n" +
+		"/mcp serves the same tools over MCP's streamable HTTP transport, one session\n" +
+		"per client. A session's default project is the project query parameter of the\n" +
+		"URL that opens it (/mcp?project=warp), a project the store holds or _root;\n" +
+		"without one it has none, whatever directory the server runs in. A bare ticket\n" +
+		"ID names a ticket in that project. A session answers only the caller that\n" +
+		"opened it, source and repo are refused as on /api, and ticket_verify and its\n" +
+		"status and cancel are not offered: tk serve in hosted mode runs them where the\n" +
+		"code is. docs/api.md has the contract.\n\n" +
+		"Store resolution is serve's, TK_STORE_ROOT included. It runs no sync and no\n" +
+		"journal watch. Start, stop, every graph rebuild and every request's caller are\n" +
+		"logged to stderr; tokens never are.",
 	Example: `  printf %s "$TOKEN" | shasum -a 256    # the token_sha256 for the clients file
   tk server --listen 127.0.0.1:7600 --clients ~/.ticket/server-clients.yaml
   printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- 127.0.0.1:7600/api/status | jq .snapshot

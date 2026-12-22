@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -28,7 +31,14 @@ var serveCmd = &cobra.Command{
 		"all while it is set). It does not move verify_allow, always read from\n" +
 		"~/.ticket/config.yaml, and it does not cover a ticket_create `repo` argument (a\n" +
 		"caller-supplied path resolves outside the root by construction) or code a verify command\n" +
-		"runs.",
+		"runs.\n\n" +
+		"In hosted mode (server in ~/.ticket/config.yaml) it is a stdio adapter onto the\n" +
+		"server's /mcp instead: it opens a session for the project the working directory\n" +
+		"resolves to when the server holds it, and for none otherwise, forwards every\n" +
+		"tool unchanged, and runs ticket_verify, ticket_verify_status and\n" +
+		"ticket_verify_cancel here, in this machine's checkout or a linked worktree under\n" +
+		"its verify_allow and verify_timeout, recording through the server. It holds no\n" +
+		"store and runs no sync or journal watch. docs/api.md has the details.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -40,6 +50,10 @@ var serveCmd = &cobra.Command{
 			<-sigCh
 			cancel()
 		}()
+
+		if hosted != nil {
+			return serveHosted(ctx)
+		}
 
 		if err := startBackgroundLoops(ctx); err != nil {
 			return err
@@ -64,6 +78,40 @@ var serveCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(serveCmd)
+}
+
+// serveHosted is tk serve in hosted mode: a stdio adapter onto a session on
+// the server's /mcp, opened for the project the working directory resolves to
+// when the server holds it, and for no project otherwise. ticket_verify runs
+// here, in this machine's checkout. It holds no store and starts no sync or
+// journal watch.
+func serveHosted(ctx context.Context) error {
+	namespaces, err := hosted.namespaces()
+	if err != nil {
+		return err
+	}
+	cfg, _ := project.Load()
+	cwd, _ := os.Getwd()
+	endpoint := hosted.server + "/mcp"
+	if name, _ := project.ResolveName(cfg, cwd, ""); slices.Contains(namespaces, name) {
+		endpoint += "?" + url.Values{"project": {name}}.Encode()
+	}
+	transport := &gomcp.StreamableClientTransport{
+		Endpoint:   endpoint,
+		HTTPClient: &http.Client{Transport: bearer{token: hosted.token}},
+		// The adapter forwards no server-initiated message.
+		DisableStandaloneSSE: true,
+	}
+	remote, err := gomcp.NewClient(&gomcp.Implementation{Name: "tk", Version: version()}, nil).Connect(ctx, transport, nil)
+	if err != nil {
+		return fmt.Errorf("tk server %s: open an MCP session: %w", hosted.server, err)
+	}
+	defer remote.Close()
+	server, err := mcp.NewAdapter(ctx, remote, hosted.postVerification)
+	if err != nil {
+		return fmt.Errorf("tk server %s: %w", hosted.server, err)
+	}
+	return server.Run(ctx, &gomcp.StdioTransport{})
 }
 
 // serveStore returns the store serve exposes over MCP and the root it lives

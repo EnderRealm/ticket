@@ -85,7 +85,7 @@ func Serve(ctx context.Context, live *ticket.Live, root string, clients *Clients
 }
 
 // handler is the service's HTTP surface: GET /healthz, which carries no
-// ticket data, and everything under /api behind the caller check.
+// ticket data, and everything under /api and /mcp behind the caller check.
 func handler(a *api, clients *Clients) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -94,5 +94,6 @@ func handler(a *api, clients *Clients) http.Handler {
 	apiMux := http.NewServeMux()
 	a.routes(apiMux)
 	mux.Handle("/api/", clients.Require(apiMux))
+	mux.Handle("/mcp", clients.Require(a.mcpHandler()))
 	return mux
 }

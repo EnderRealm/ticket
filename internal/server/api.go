@@ -137,6 +137,7 @@ func (h *hub) wake() {
 // way every MCP write is attributed to its client.
 type api struct {
 	live   *ticket.Live
+	root   string
 	server *ticketmcp.Server
 	tools  map[string]bool
 	hub    hub
@@ -156,6 +157,7 @@ func newAPI(live *ticket.Live, root string) (*api, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &api{
 		live:     live,
+		root:     root,
 		server:   ticketmcp.NewServer(live.Store(), "", root),
 		tools:    map[string]bool{},
 		ctx:      ctx,
@@ -235,9 +237,21 @@ func (a *api) routes(mux *http.ServeMux) {
 	})
 }
 
+// refusedArg is why a call through /api or /mcp may not carry one of args, or
+// "": `source` is refused, since the caller is the source, and so is `repo`,
+// which names a checkout on the server host.
+func refusedArg(caller string, args map[string]json.RawMessage) string {
+	if _, ok := args["source"]; ok {
+		return fmt.Sprintf("source is the authenticated caller (%s); drop the source argument", caller)
+	}
+	if _, ok := args["repo"]; ok {
+		return "repo names a checkout on the server host; name the destination with project"
+	}
+	return ""
+}
+
 // call dispatches POST /api/<tool> to the MCP tool of that name, the body
-// being its arguments. `source` is refused, since the caller is the source,
-// and so is `repo`, which names a checkout on the server host.
+// being its arguments, less what refusedArg refuses.
 func (a *api) call(w http.ResponseWriter, r *http.Request) {
 	caller, _ := CallerFrom(r.Context())
 	name := r.PathValue("tool")
@@ -264,12 +278,8 @@ func (a *api) call(w http.ResponseWriter, r *http.Request) {
 			args = map[string]json.RawMessage{}
 		}
 	}
-	if _, ok := args["source"]; ok {
-		writeError(w, http.StatusBadRequest, kindBadRequest, fmt.Sprintf("source is the authenticated caller (%s); drop the source argument", caller.Name))
-		return
-	}
-	if _, ok := args["repo"]; ok {
-		writeError(w, http.StatusBadRequest, kindBadRequest, "repo names a checkout on the server host; name the destination with project")
+	if why := refusedArg(caller.Name, args); why != "" {
+		writeError(w, http.StatusBadRequest, kindBadRequest, why)
 		return
 	}
 	// The graph is read first so an unreadable store answers 503 here rather

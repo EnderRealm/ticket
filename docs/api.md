@@ -2,12 +2,14 @@
 
 `tk server --listen 127.0.0.1:<port> --clients <file>` serves one live graph of the central
 store. Everything under `/api` is the same ticket operations `tk serve` offers over MCP,
-answered off that graph, to the callers the clients file names. Studio's Caddy forwards
-`https://tk.enderrealm.com` to the loopback port.
+answered off that graph, to the callers the clients file names; `/mcp` serves them over MCP
+itself (see [`/mcp`](#mcp)). Studio's Caddy forwards `https://tk.enderrealm.com` to the
+loopback port.
 
 ## Authentication
 
-Every `/api` request, the event stream included, carries `Authorization: Bearer <token>`.
+Every `/api` and `/mcp` request, the event stream included, carries
+`Authorization: Bearer <token>`.
 Nothing else on a request identifies a caller: behind Caddy every request arrives from
 `127.0.0.1`, any local uid can reach the loopback port, and `X-Forwarded-For`, `Host` and
 `Tailscale-*` headers are ignored. A request without a token naming a configured client is
@@ -269,3 +271,68 @@ event. Events carry no diff: on every event, on reconnect, and after any gap, re
 needed (`ticket_list`, `ticket_show`, `/api/graph`). The stream ends when the server stops or
 the store cannot be read; reconnect with `Last-Event-ID`, and a `503` means the store is still
 unreadable.
+
+## `/mcp`
+
+The same tools over MCP's streamable HTTP transport, for an agent that speaks MCP rather than
+REST. A client opens a session with an `initialize` POST to `/mcp`; the session lives until
+the client deletes it (`DELETE /mcp` with its `Mcp-Session-Id`) or the server stops. Sessions
+are independent: one session's project, calls and disconnect change no other's.
+
+**Authentication.** Every request (initialize, each call, the GET stream, DELETE) carries the
+bearer token, as on `/api`, and one without a token naming a configured client is answered
+`401` before MCP sees it. A session answers only the caller that opened it: another configured
+caller presenting its `Mcp-Session-Id` is answered `403`, and an unknown or closed ID `404`
+(plain-text bodies from the MCP layer). Writes are attributed to the caller, whatever the client
+calls itself in `initialize`. `source` and `repo` are refused as on `/api`, as a tool error with
+the same message.
+
+**Project.** A client supplies its project as the `project` query parameter of the URL it opens
+the session with, `https://tk.enderrealm.com/mcp?project=warp`. That is the session's default
+project for its lifetime, the one `tk serve` takes from the directory it starts in: listings
+and creates default to it, and a bare ticket ID in `id`, `dep_id` or `target_id` names a ticket
+there. An explicit `project` argument overrides the default for that call, and a qualified
+`project/id` always names that ticket, `_root/…` included. `_root` is accepted as a session's
+project; a project the store does not hold, or a value that is not a bare name, is `400
+bad_request` at initialize. Without `project` a session has no default: listings cover every
+namespace, a create names its `project` or is refused, and a bare ID is looked up in every
+project, where one found in more than one is refused as ambiguous. The server's working
+directory and other sessions never supply one; to be sure which ticket a call names, qualify
+the ID.
+
+**Not offered.** `ticket_verify`, `ticket_verify_status` and `ticket_verify_cancel` are not in
+`tools/list`, and a call to one is an error: nothing on the server runs checkout commands for a
+remote session. Verify where the code is, through the `tk serve` adapter below or `tk verify`,
+either of which records the run through `/api/verification_reports`. `ticket_store_info`'s
+`verify_policy` is the server host's.
+
+**Results.** A tool's result is exactly what `tk serve` and `POST /api/<tool>` return. A refusal
+is the tool result with `isError: true` and the message `/api` carries in `error`, so the stable
+prefixes apply: `precondition conflict:`, `claim conflict:`, `action conflict:`,
+`snapshot changed:`.
+
+**Recovering a lost reply.** A reply lost with its connection does not say whether the call
+landed, so re-read before retrying: `ticket_show` the ticket, and decide against the
+`precondition` it returns. A write that must land once is held to a read: `ticket_edit` and
+`ticket_apply_action` with that `precondition` refuse a second application with `precondition
+conflict:`, and `ticket_apply_action` with the same `action_id` (or `ticket_discover` with the
+same `finding_key`) and content answers `replayed: true` and applies nothing twice. A
+verification started through the adapter is recovered with `ticket_verify_status` and the
+ticket `id`, never another start. A session the server no longer has answers `404`; open a new
+one.
+
+### `tk serve` in hosted mode
+
+On a machine whose `~/.ticket/config.yaml` names `server` (README, Hosted mode), `tk serve` is a
+stdio adapter onto `/mcp`, so an agent configured with `tk serve` keeps its tools. It opens a
+session for the project its working directory resolves to (this machine's config, the git
+remote or the directory name) when the server holds that project, and for none otherwise,
+sending the token from `server_token_file` in the `Authorization` header alone. Every tool the
+session offers is forwarded with its name, schema and result unchanged. `ticket_verify`,
+`ticket_verify_status` and `ticket_verify_cancel` run in the adapter: the ticket is read from the
+server, the commands run in this machine's registered checkout, or with `dir` a linked worktree
+of it, under this machine's `verify_allow` and `verify_timeout`, and the report is recorded
+through `/api/verification_reports`. The result names the directory and the `acceptance_id`.
+Jobs belong to the adapter's stdio session: `ticket_verify_cancel` stops one, and a disconnect
+stops them all. `ticket_store_info`'s `verify_policy` is this machine's. The adapter holds no
+store and runs no sync or journal watch.

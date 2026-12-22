@@ -109,7 +109,7 @@ func newVerifyJobs() *verifyJobs {
 }
 
 func (v *verifyJobs) start(owner *mcp.ServerSession, id string, prov ticket.VerifyProvenance,
-	run func(context.Context) (ticket.VerifyReport, []ticket.VerifyResult, string, error), record func(string) error,
+	run func(context.Context) (ticket.VerifyReport, []ticket.VerifyResult, string, error), record func(ticket.VerifyReport, string) error,
 ) (*verifyJob, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -178,7 +178,7 @@ func (v *verifyJobs) start(owner *mcp.ServerSession, id string, prov ticket.Veri
 		j.mu.Unlock()
 		if recording {
 			outputDir := ticket.KeepOutputs(&report, results)
-			if err := record(text); err != nil {
+			if err := record(report, text); err != nil {
 				report.RecordError = fmt.Sprintf("failed to record verify results: %v", err)
 			}
 			j.mu.Lock()
@@ -239,12 +239,12 @@ type verifyLookupArgs struct {
 	ID             string `json:"id,omitempty" jsonschema:"ticket ID to recover this session's latest job when the start response was lost; provide this or verification_id"`
 }
 
-func (v *verifyJobs) lookup(owner *mcp.ServerSession, store ticket.Store, args verifyLookupArgs) (*verifyJob, error) {
+func (v *verifyJobs) lookup(ctx context.Context, owner *mcp.ServerSession, get func(context.Context, string) (verifyTicket, error), args verifyLookupArgs) (*verifyJob, error) {
 	if (args.ID == "") == (args.VerificationID == "") {
 		return nil, fmt.Errorf("provide exactly one of id or verification_id")
 	}
 	if args.ID != "" {
-		t, err := store.Get(args.ID)
+		t, err := get(ctx, args.ID)
 		if err != nil {
 			return nil, fmt.Errorf("ticket not found: %w", err)
 		}
@@ -266,12 +266,12 @@ func (v *verifyJobs) lookup(owner *mcp.ServerSession, store ticket.Store, args v
 	return found, nil
 }
 
-func registerVerifyLifecycle(server *mcp.Server, store ticket.Store, jobs *verifyJobs) {
+func registerVerifyLifecycle(server *mcp.Server, get func(context.Context, string) (verifyTicket, error), jobs *verifyJobs) {
 	addFlexTool(server, &mcp.Tool{
 		Name:        "ticket_verify_status",
 		Description: "Retrieve this MCP session's verification by verification_id, or its latest run by ticket id if a start response was lost. Waits at most 10 seconds. Poll while state is running, cancelling or recording. completed carries the exact report (including failed/refused/unverified/waiting criteria and record_error); failed carries an error; cancelled has no report and does not overwrite Test Results. This tool never starts commands. Jobs are held in memory until session disconnect or server restart; the server retains at most 128 jobs and evicts the oldest finished jobs. Unknown/expired IDs are errors, not passes.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args verifyLookupArgs) (*mcp.CallToolResult, any, error) {
-		j, err := jobs.lookup(req.Session, store, args)
+		j, err := jobs.lookup(ctx, req.Session, get, args)
 		if err != nil {
 			r, _ := errResult("%v", err)
 			return r, nil, nil
@@ -282,7 +282,7 @@ func registerVerifyLifecycle(server *mcp.Server, store ticket.Store, jobs *verif
 		Name:        "ticket_verify_cancel",
 		Description: "Cancel this MCP session's verification by verification_id, or its latest run by ticket id. Repeated cancellation is safe. Returns state immediately; poll ticket_verify_status until terminal. Only running commands can be cancelled: recording/completed already have full results and finish recording them. Cancellation does not replace Test Results with partial failures. Request timeout alone does not cancel a job; disconnect does.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args verifyLookupArgs) (*mcp.CallToolResult, any, error) {
-		j, err := jobs.lookup(req.Session, store, args)
+		j, err := jobs.lookup(ctx, req.Session, get, args)
 		if err != nil {
 			r, _ := errResult("%v", err)
 			return r, nil, nil

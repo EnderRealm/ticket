@@ -41,7 +41,7 @@ func hostedCommands() map[*cobra.Command]bool {
 		statusCmd: true, queryCmd: true, showCmd: true, lsCmd: true, frontierCmd: true,
 		criteriaCmd: true, verifyCmd: true, landCmd: true, passCmd: true, failCmd: true,
 		retestCmd: true, createCmd: true, editCmd: true, addNoteCmd: true, depCmd: true,
-		attachCmd: true, initCmd: true,
+		attachCmd: true, initCmd: true, serveCmd: true,
 	}
 }
 
@@ -74,6 +74,18 @@ type apiClient struct {
 	server string
 	token  string
 	http   *http.Client
+}
+
+// bearer sends a token on every request of an MCP session to a tk server, in
+// the Authorization header alone, as apiClient does.
+type bearer struct {
+	token string
+}
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.token)
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 // apiError is a refusal the server answered. Kind is the error body's kind

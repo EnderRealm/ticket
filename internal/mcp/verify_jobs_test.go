@@ -33,7 +33,7 @@ func TestVerifyJobRunnerErrorDoesNotRecord(t *testing.T) {
 	jobs := newVerifyJobs()
 	j, err := jobs.start(verifyJobSession(t), "alpha/example", ticket.VerifyProvenance{}, func(context.Context) (ticket.VerifyReport, []ticket.VerifyResult, string, error) {
 		return ticket.VerifyReport{}, nil, "", errors.New("checkout disappeared")
-	}, func(string) error {
+	}, func(ticket.VerifyReport, string) error {
 		t.Error("runner failure must not record results")
 		return nil
 	})
@@ -52,7 +52,7 @@ func TestVerifyCancelAfterCommandsFinishKeepsRecording(t *testing.T) {
 	recording, release := make(chan struct{}), make(chan struct{})
 	j, err := jobs.start(verifyJobSession(t), "alpha/example", ticket.VerifyProvenance{}, func(context.Context) (ticket.VerifyReport, []ticket.VerifyResult, string, error) {
 		return ticket.VerifyReport{ID: "alpha/example", OK: true}, nil, "full result", nil
-	}, func(record string) error {
+	}, func(_ ticket.VerifyReport, record string) error {
 		close(recording)
 		<-release
 		if record != "full result" {
@@ -85,7 +85,7 @@ func TestVerifyJobRetentionEvictsFinishedResultsWithoutReplay(t *testing.T) {
 		last, err = jobs.start(owner, "alpha/example", ticket.VerifyProvenance{}, func(context.Context) (ticket.VerifyReport, []ticket.VerifyResult, string, error) {
 			runs++
 			return ticket.VerifyReport{}, nil, "", nil
-		}, func(string) error { return nil })
+		}, func(ticket.VerifyReport, string) error { return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,10 +94,10 @@ func TestVerifyJobRetentionEvictsFinishedResultsWithoutReplay(t *testing.T) {
 		}
 		<-last.done
 	}
-	if _, err := jobs.lookup(owner, nil, verifyLookupArgs{VerificationID: first.snapshot().VerificationID}); err == nil {
+	if _, err := jobs.lookup(context.Background(), owner, nil, verifyLookupArgs{VerificationID: first.snapshot().VerificationID}); err == nil {
 		t.Fatal("oldest result was not evicted")
 	}
-	if _, err := jobs.lookup(owner, nil, verifyLookupArgs{VerificationID: last.snapshot().VerificationID}); err != nil {
+	if _, err := jobs.lookup(context.Background(), owner, nil, verifyLookupArgs{VerificationID: last.snapshot().VerificationID}); err != nil {
 		t.Fatal(err)
 	}
 	if runs != verifyJobLimit+1 {
@@ -129,7 +129,7 @@ func TestVerifyJobOutputFileLivesAsLongAsTheJob(t *testing.T) {
 	t.Run("eviction", func(t *testing.T) {
 		jobs := newVerifyJobs()
 		owner := verifyJobSession(t)
-		first, err := jobs.start(owner, "alpha/example", ticket.VerifyProvenance{}, failedRun("whole output\n"), func(string) error { return nil })
+		first, err := jobs.start(owner, "alpha/example", ticket.VerifyProvenance{}, failedRun("whole output\n"), func(ticket.VerifyReport, string) error { return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +137,7 @@ func TestVerifyJobOutputFileLivesAsLongAsTheJob(t *testing.T) {
 		for range verifyJobLimit - 1 {
 			j, err := jobs.start(owner, "alpha/example", ticket.VerifyProvenance{}, func(context.Context) (ticket.VerifyReport, []ticket.VerifyResult, string, error) {
 				return ticket.VerifyReport{}, nil, "", nil
-			}, func(string) error { return nil })
+			}, func(ticket.VerifyReport, string) error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -148,7 +148,7 @@ func TestVerifyJobOutputFileLivesAsLongAsTheJob(t *testing.T) {
 		}
 		j, err := jobs.start(owner, "alpha/example", ticket.VerifyProvenance{}, func(context.Context) (ticket.VerifyReport, []ticket.VerifyResult, string, error) {
 			return ticket.VerifyReport{}, nil, "", nil
-		}, func(string) error { return nil })
+		}, func(ticket.VerifyReport, string) error { return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +160,7 @@ func TestVerifyJobOutputFileLivesAsLongAsTheJob(t *testing.T) {
 
 	t.Run("shutdown", func(t *testing.T) {
 		jobs := newVerifyJobs()
-		j, err := jobs.start(verifyJobSession(t), "alpha/example", ticket.VerifyProvenance{}, failedRun("whole output\n"), func(string) error { return nil })
+		j, err := jobs.start(verifyJobSession(t), "alpha/example", ticket.VerifyProvenance{}, failedRun("whole output\n"), func(ticket.VerifyReport, string) error { return nil })
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -61,7 +61,8 @@ func NewServer(store ticket.Store, defaultProject string, centralRoot string) *S
 	registerBlocked(server, store, defaultProject)
 	registerInbox(server, store, defaultProject)
 	registerSearch(server, store, defaultProject)
-	jobs := registerVerify(server, store, defaultProject)
+	registerCriteria(server, store)
+	jobs := registerVerify(server, storeVerifySource(store), defaultProject)
 	registerVerdictRecord(server, store)
 	registerVerdictCurrent(server, store)
 	registerApplyAction(server, store)
@@ -368,12 +369,19 @@ func nonNil(s []string) []string {
 const sourceDefault = "mcp"
 
 // sourceFor decides who a write tool's change is attributed to in the mutation
-// log: the caller's own source argument, else the client name from the MCP
-// handshake, else a bare "mcp". TK_SOURCE is not consulted here — the store
-// applies it ahead of whatever this returns, so it wins on every surface.
+// log: the caller's own source argument, else the user of the request's bearer
+// token (tk server's /mcp sets it to the authenticated caller), else the client
+// name from the MCP handshake, else a bare "mcp". TK_SOURCE is not consulted
+// here — the store applies it ahead of whatever this returns, so it wins on
+// every surface.
 func sourceFor(req *mcp.CallToolRequest, arg string) string {
 	if s := strings.TrimSpace(arg); s != "" {
 		return s
+	}
+	if req != nil && req.Extra != nil && req.Extra.TokenInfo != nil {
+		if name := strings.TrimSpace(req.Extra.TokenInfo.UserID); name != "" {
+			return name
+		}
 	}
 	if req != nil && req.Session != nil {
 		if params := req.Session.InitializeParams(); params != nil && params.ClientInfo != nil {
@@ -2083,9 +2091,42 @@ type criteriaArgs struct {
 	ID string `json:"id" jsonschema:"ticket ID (supports partial matching)"`
 }
 
-func registerVerify(server *mcp.Server, store ticket.Store, defaultProject string) *verifyJobs {
-	jobs := newVerifyJobs()
-	registerVerifyLifecycle(server, store, jobs)
+// verifyTicket is a ticket as ticket_verify runs it: its ID, its parsed
+// criteria and the implementation project it names, if any.
+type verifyTicket struct {
+	ID             string
+	Criteria       []ticket.Criterion
+	Implementation string
+}
+
+// verifySource is where ticket_verify reads the ticket it runs and records the
+// run: the store `tk serve` holds, or the tk server in hosted mode. Either
+// way the commands run on this machine.
+type verifySource struct {
+	get func(ctx context.Context, id string) (verifyTicket, error)
+	// record writes the run's record, text, for the ticket report.ID names,
+	// against the criteria report.AcceptanceID names.
+	record func(req *mcp.CallToolRequest, report ticket.VerifyReport, text string) error
+}
+
+func storeVerifySource(store ticket.Store) verifySource {
+	return verifySource{
+		get: func(_ context.Context, id string) (verifyTicket, error) {
+			t, err := store.Get(id)
+			if err != nil {
+				return verifyTicket{}, err
+			}
+			return verifyTicket{ID: t.ID, Criteria: ticket.ParseCriteria(ticket.AcceptanceCriteria(t.Body)), Implementation: t.Extra[ticket.ImplementationField]}, nil
+		},
+		record: func(req *mcp.CallToolRequest, report ticket.VerifyReport, text string) error {
+			// The current body, so edits made during the run survive — unless
+			// the criteria themselves changed, which RecordVerify refuses.
+			return ticket.RecordVerify(ticket.WithSource(store, sourceFor(req, "")), report.ID, text, report.AcceptanceID)
+		},
+	}
+}
+
+func registerCriteria(server *mcp.Server, store ticket.Store) {
 	addFlexTool(server, &mcp.Tool{
 		Name:        "ticket_criteria",
 		Description: "Return a ticket's acceptance criteria exactly as ticket_verify parses them — index (1-based, the same index tk verify --criterion uses), text, kind (`verify`: ticket_verify runs its command; `test`: a person checks it; `judged`: the run's review and tests judge it), verify command if any, test (what the person is to look at) if any, and whether it carries the retired unverifiable line and its reason — with acceptance_id, the identity of that contract. Pass acceptance_id back to ticket_verify to have the run refused if the criteria change in between. Runs nothing. A ticket with no criteria returns an empty list, not an error.",
@@ -2099,17 +2140,22 @@ func registerVerify(server *mcp.Server, store ticket.Store, defaultProject strin
 		r, err := jsonResult(ticket.NewCriteriaReport(t.ID, criteria))
 		return r, nil, err
 	})
+}
+
+func registerVerify(server *mcp.Server, src verifySource, defaultProject string) *verifyJobs {
+	jobs := newVerifyJobs()
+	registerVerifyLifecycle(server, src.get, jobs)
 	addFlexTool(server, &mcp.Tool{
 		Name:        "ticket_verify",
 		Description: "Run the verify commands declared in a ticket's acceptance criteria (\"verify: <command>\" lines) and record the results on the ticket. Commands execute on the server host in the checkout registered on this machine for the ticket's own project, or, with dir, in a linked git worktree of that checkout. A ticket whose implementation lives in another project's repository carries the frontmatter field `implementation: <project>` (set it with ticket_edit set; a project name, never a path): its commands then run in the checkout registered on this machine for that project, or a linked worktree of it, never in the ticket's own checkout, and an implementation that is not a project name, has no checkout registered here or whose checkout is missing is refused before anything runs, naming the field. A Root ticket, a project with no checkout registered here, a registered checkout that is missing, and a dir that is not the configured checkout or a worktree root sharing its repository (a subdirectory, an unrelated or nested repository, a non-git directory, a missing path, an empty string, or a symlink resolving to any of those) are each refused before anything runs, naming the reason, and nothing is recorded. Pass acceptance_id from ticket_criteria to have the run refused before anything executes if the criteria changed since you read them; the report and the ticket's Test Results name the directory the commands ran in, the implementation project when the ticket names one, the acceptance_id of the criteria that ran, and candidate (your name for what was under test, recorded as provenance only) if given. If the criteria change while commands are running, the result is returned but not recorded (record_error says so). Commands run as argv and never through a shell: quotes group arguments, but ;, |, &&, $(), backticks and ~ are literal text passed to the command. A command whose program is not in the host user's machine-local verify_allow list is reported as refused without running — you cannot widen that list, from this tool or from ticket content, so report a refusal to the user rather than working around it. Before writing a verify line, read the allow-list and the project's timeout from verify_policy in ticket_store_info (or tk verify --policy --json) instead of guessing or reading the config file. Each command is bounded by the verify_timeout of the project whose checkout it runs in, set in the host user's machine-local config (default 120s), which you cannot change either. Both the allow-list and the bound are re-read from that config at the start of every new run, so an edit the host user makes applies to the next run without restarting the server. Criteria with no command are reported as unverified, with unverifiable_reason when the criterion declares one. A criterion with a `test:` line is reported as waiting, with the line's text as test: a person checks it, nothing is run for it even when it also carries a command, and it does not make the report not ok. Each command's output is capped to its last 4KB, where test frameworks print failures; a capped output opens with a line naming how many bytes were dropped from the head, and Test Results carries each failing criterion's output beneath its line. A failed criterion's whole output is also kept in a private file on the server host, named by its output_file, for as long as the job is retrievable: the file is removed when the job is evicted, the session disconnects or the server stops; a file that could not be written leaves output_file absent and output saying why. When any command ran, the report's context says what the commands executed under, measured by a tk-owned probe launched in the same directory and the same way before the first command: dir (the physical working directory), limits (each resource limit by name — core, data, fsize, memlock, rss, nofile, stack, cpu, nproc, as — with soft and hard as /bin/sh's ulimit prints them, unknown where that shell reports none), parents (pid and command name, no arguments, from the commands' parent upward), controlling_terminal (whether a controlling terminal opens; absent when unknown) and error when the probe failed, which never fails the run. Neither is written to Test Results. Waits at most 10 seconds for commands: a longer run returns a verification_id and state, not a pass. Poll ticket_verify_status until terminal; it returns the complete report. Request cancellation does not cancel commands. Recover a lost response with ticket_verify_status using the ticket id, not another start. A repeated start with the same dir, implementation, acceptance_id and candidate joins the active run; one that differs in any of the four (including an implementation field edited since the run started) is refused, naming the active run, and starts nothing; after completion a start begins a new run. Jobs belong to this MCP session; disconnect cancels them. Use ticket_verify_cancel to stop explicitly.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args verifyArgs) (*mcp.CallToolResult, any, error) {
-		t, err := store.Get(args.ID)
+		t, err := src.get(ctx, args.ID)
 		if err != nil {
 			r, _ := errResult("ticket not found: %v", err)
 			return r, nil, nil
 		}
 
-		criteria := ticket.ParseCriteria(ticket.AcceptanceCriteria(t.Body))
+		criteria := t.Criteria
 		if len(criteria) == 0 {
 			r, _ := errResult("%s has no acceptance criteria", t.ID)
 			return r, nil, nil
@@ -2142,7 +2188,7 @@ func registerVerify(server *mcp.Server, store ticket.Store, defaultProject strin
 			r, _ := errResult("cannot resolve project directory: load config: %v", err)
 			return r, nil, nil
 		}
-		implementation := t.Extra[ticket.ImplementationField]
+		implementation := t.Implementation
 		execProject, dir, err := project.VerifyTarget(cfg, ns, implementation)
 		if err != nil {
 			// The refusal can echo the ticket's implementation field; sanitized
@@ -2183,10 +2229,8 @@ func registerVerify(server *mcp.Server, store ticket.Store, defaultProject strin
 			report := ticket.NewVerifyReport(t.ID, prov, results)
 			report.Context = vctx
 			return report, results, ticket.FormatVerifyRecord(results, prov, time.Now().UTC()), err
-		}, func(record string) error {
-			// The current body, so edits made during the run survive — unless
-			// the criteria themselves changed, which RecordVerify refuses.
-			return ticket.RecordVerify(ticket.WithSource(store, sourceFor(req, "")), t.ID, record, acceptanceID)
+		}, func(report ticket.VerifyReport, record string) error {
+			return src.record(req, report, record)
 		})
 		if err != nil {
 			r, _ := errResult("cannot start verification: %v", err)
