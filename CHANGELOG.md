@@ -18,6 +18,9 @@
 - `tk verify` keeps a failed criterion's whole output in a private file (a `0700` directory under `$TMPDIR`, a `0600` file) that outlives tk, named as the result's `output_file` in `--json` and printed as `full output: <path>` beneath the failure, so the failing test is named when the 4KB tail drops it. Before, only `ticket_verify` kept one. A file that cannot be written leaves `output_file` absent and the output saying why; the grade and exit code are unchanged. Library: `ticket.KeepOutputs`.
 - `tk dep <id> <project>/<id>` and `tk verify <project>/<id>` resolve an ID qualified with another namespace in that namespace instead of reporting it not found: `tk dep` stores the cross-namespace dep qualified, as `ticket_dep` does, and `tk verify _root/<id>` from a project checkout refuses with the Root-has-no-repository reason, as `tk --project _root verify <id>` does.
 
+### Removed
+- The `auto_retrospect` trigger: the watch cycle no longer runs `loom retrospect` for a newly closed ticket or writes `~/.ticket/state/<project>/retrospects.jsonl`, and `tk watch status` no longer reports the flag. A shared config that still carries `auto_retrospect` loads as before with the key ignored, and the next save from this version drops it; `auto_link` and `auto_close` are unchanged.
+
 ## [8.15.0] - 2026-11-29
 
 ### Added

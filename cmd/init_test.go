@@ -459,11 +459,9 @@ func TestInitRefusesRootBinding(t *testing.T) {
 	}
 }
 
-// `tk init` is re-runnable, and it replaces the whole project entry: the fields
-// it does not write itself — the registration date, and the auto_retrospect
-// opt-in nobody but a human sets — have to survive the second run, or re-running
-// it silently turns a feature off.
-func TestInitRerunPreservesRegistrationAndOptIns(t *testing.T) {
+// `tk init` is re-runnable, and it replaces the whole project entry: the
+// registration date it does not write on a re-run has to survive the second run.
+func TestInitRerunPreservesRegistration(t *testing.T) {
 	home := setupTestHome(t)
 
 	centralRoot := filepath.Join(home, "central")
@@ -499,12 +497,6 @@ func TestInitRerunPreservesRegistrationAndOptIns(t *testing.T) {
 	if registeredAt == "" {
 		t.Fatal("registration recorded no date")
 	}
-	p := cfg.Projects["riproject"]
-	p.AutoRetrospect = true
-	cfg.UpsertProject("riproject", p)
-	if err := project.Save(cfg); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
 
 	if err := runInit(initCmd, nil); err != nil {
 		t.Fatalf("runInit again: %v", err)
@@ -515,9 +507,6 @@ func TestInitRerunPreservesRegistrationAndOptIns(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	again := reloaded.Projects["riproject"]
-	if !again.AutoRetrospect {
-		t.Error("re-running init cleared auto_retrospect")
-	}
 	if again.RegisteredAt != registeredAt {
 		t.Errorf("registered_at = %q, want the original %q", again.RegisteredAt, registeredAt)
 	}

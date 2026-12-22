@@ -190,15 +190,14 @@ func runInit(cmd *cobra.Command, args []string) error {
 	registeredAt := time.Now().UTC().Format(time.RFC3339)
 	// A re-run must not undo a setting nobody re-stated: UpsertProject replaces
 	// the whole entry, so every per-project setting init does not own is carried
-	// over from the existing entry. auto_retrospect and verify_timeout are set by
-	// hand and never by init; dropping verify_timeout would silently restore the
-	// 120s bound the project moved away from. auto_link and auto_close default on
+	// over from the existing entry. verify_timeout is set by hand and never by
+	// init; dropping it would silently restore the 120s bound the project moved
+	// away from. auto_link and auto_close default on
 	// only for a new registration — resetting them would undo a journaling
 	// opt-out, and `tk init` is the documented migration for a registered repo.
 	// An entry without `store: central` (local-only, or a legacy `store: local`)
 	// is unregistered, so init registering it is new and its false flags are not
 	// a choice to keep.
-	autoRetrospect := false
 	verifyTimeout := ""
 	autoLink := true
 	autoClose := true
@@ -210,7 +209,6 @@ func runInit(cmd *cobra.Command, args []string) error {
 		if existing.RegisteredAt != "" {
 			registeredAt = existing.RegisteredAt
 		}
-		autoRetrospect = existing.AutoRetrospect
 		verifyTimeout = existing.VerifyTimeout
 		if project.CentralRegistered(cfg, projectName) {
 			autoLink = existing.AutoLink
@@ -261,13 +259,12 @@ func runInit(cmd *cobra.Command, args []string) error {
 	// explicit in the shared config, so turning either back off is an edit, and
 	// a re-run keeps whatever that edit chose.
 	cfg.UpsertProject(projectName, project.ProjectConfig{
-		Path:           repoPath,
-		VerifyTimeout:  verifyTimeout,
-		Store:          "central",
-		AutoLink:       autoLink,
-		AutoClose:      autoClose,
-		AutoRetrospect: autoRetrospect,
-		RegisteredAt:   registeredAt,
+		Path:          repoPath,
+		VerifyTimeout: verifyTimeout,
+		Store:         "central",
+		AutoLink:      autoLink,
+		AutoClose:     autoClose,
+		RegisteredAt:  registeredAt,
 	})
 	if err := project.Save(cfg); err != nil {
 		return err

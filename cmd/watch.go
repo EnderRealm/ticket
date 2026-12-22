@@ -244,10 +244,9 @@ func runWatchStatus(cmd *cobra.Command, args []string) error {
 			for _, name := range names {
 				p := cfg.Projects[name]
 				projects = append(projects, map[string]any{
-					"project":         name,
-					"auto_link":       p.AutoLink,
-					"auto_close":      p.AutoClose,
-					"auto_retrospect": p.AutoRetrospect,
+					"project":    name,
+					"auto_link":  p.AutoLink,
+					"auto_close": p.AutoClose,
 				})
 			}
 			out["projects"] = projects
@@ -267,7 +266,7 @@ func runWatchStatus(cmd *cobra.Command, args []string) error {
 	}
 	for _, name := range names {
 		p := cfg.Projects[name]
-		fmt.Printf("  %-24s auto_link=%t auto_close=%t auto_retrospect=%t\n", name, p.AutoLink, p.AutoClose, p.AutoRetrospect)
+		fmt.Printf("  %-24s auto_link=%t auto_close=%t\n", name, p.AutoLink, p.AutoClose)
 	}
 	return nil
 }
@@ -359,7 +358,7 @@ func runWatchRun(cmd *cobra.Command, args []string) error {
 		}
 
 		for name, entry := range cfg.Projects {
-			if !entry.AutoLink && !entry.AutoClose && !entry.AutoRetrospect {
+			if !entry.AutoLink && !entry.AutoClose {
 				continue
 			}
 
@@ -370,12 +369,6 @@ func runWatchRun(cmd *cobra.Command, args []string) error {
 			}
 
 			result, err := journal.RunWatchCycle(name, entry, store)
-			// Reported before the error is: the retrospect scan runs ahead of the
-			// git work, so a project whose repo is missing still fires runs and
-			// still has warnings to report on a cycle that ends in an error.
-			if result.RetrospectFired > 0 {
-				log.Printf("%q: retrospect: fired %d", name, result.RetrospectFired)
-			}
 			for _, w := range result.Warnings {
 				log.Printf("%q: %s", name, w)
 			}
@@ -413,15 +406,13 @@ func runWatchRun(cmd *cobra.Command, args []string) error {
 // journalingSummary names which projects the cycle journals and which it walks
 // past, so a watcher that is running but inert is visible in the log rather
 // than silent. The predicate is the one both cycle loops enter on, so skipped is
-// exactly the set they walk past — a project with only auto_retrospect on is
-// processed every tick and belongs on the journaling side. It is also the
-// change-detection key for a config reload, so a flag missing from it makes
-// toggling that flag invisible.
+// exactly the set they walk past. It is also the change-detection key for a
+// config reload, so a flag missing from it makes toggling that flag invisible.
 func journalingSummary(cfg project.Config) string {
 	journaling := 0
 	var skipped []string
 	for name, entry := range cfg.Projects {
-		if entry.AutoLink || entry.AutoClose || entry.AutoRetrospect {
+		if entry.AutoLink || entry.AutoClose {
 			journaling++
 			continue
 		}

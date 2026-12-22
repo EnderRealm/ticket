@@ -158,7 +158,7 @@ Run these checks with the installed tools, not the test suite, and record each r
 - [ ] **Degraded rollup.** With an unreadable file in any namespace, the epic reads neither done nor closed, `complete: false` names the file, and weft, loom and shuttle show it as incomplete rather than done.
 - [ ] **Child repository routing.** weft and warp `/work` launch each child in its own project's registered checkout and never in the epic's. A child whose project has no checkout on this machine is blocked visibly.
 - [ ] **No Root verification or run.** `tk verify` (with or without `--dir`), `ticket_verify`, the TUI spawn, weft launch and warp `/work` all refuse a Root leaf, naming that Root has no repository.
-- [ ] **Local-only auto-close and retrospect.** In repo A, a commit that names `Closes: <B>/<id>` or `Closes: _root/<id>` closes nothing. A commit closing an A ticket closes it once, and `auto_retrospect` fires once for it. Historical closes do not re-extract.
+- [ ] **Local-only auto-close.** In repo A, a commit that names `Closes: <B>/<id>` or `Closes: _root/<id>` closes nothing. A commit closing an A ticket closes it once.
 
 ### 9. Adoption
 

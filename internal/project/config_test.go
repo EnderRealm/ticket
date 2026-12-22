@@ -1056,56 +1056,50 @@ func TestNewMachineFlow(t *testing.T) {
 	}
 }
 
-// auto_retrospect is a shared-config field like the two flags beside it — it
-// decides what a watcher on any machine reading the store does — and it is
-// omitempty, so a project that never opted in keeps the key out of the file
-// rather than carrying `auto_retrospect: false` after the next save.
-func TestAutoRetrospectIsShared(t *testing.T) {
+// A shared config written while auto_retrospect existed still carries the key,
+// and a machine on an older tk may keep writing it to the same store. It must
+// load with the rest of the entry intact, and a save from this side drops it.
+func TestRetiredAutoRetrospectKeyLoads(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
 	centralRoot := filepath.Join(home, "central")
 	os.MkdirAll(centralRoot, 0o755)
-
-	cfg := Config{
+	sharedPath := filepath.Join(centralRoot, configFileName)
+	shared := "projects:\n" +
+		"  mined:\n" +
+		"    store: central\n" +
+		"    auto_link: true\n" +
+		"    auto_close: true\n" +
+		"    auto_retrospect: true\n" +
+		"    registered_at: \"2026-01-01T00:00:00Z\"\n"
+	if err := os.WriteFile(sharedPath, []byte(shared), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	localPath, _ := ConfigPath()
+	writeFileAtomic(localPath, Config{
 		CentralRoot: centralRoot,
-		Projects: map[string]ProjectConfig{
-			"mined": {Path: "/local/mined", Store: "central", AutoLink: true, AutoClose: true, AutoRetrospect: true},
-			"plain": {Path: "/local/plain", Store: "central", AutoLink: true, AutoClose: true},
-		},
-	}
-	if err := Save(cfg); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-
-	shared, err := os.ReadFile(filepath.Join(centralRoot, configFileName))
-	if err != nil {
-		t.Fatalf("read shared config: %v", err)
-	}
-	if !strings.Contains(string(shared), "auto_retrospect: true") {
-		t.Errorf("shared config does not carry the flag:\n%s", string(shared))
-	}
-	if strings.Count(string(shared), "auto_retrospect") != 1 {
-		t.Errorf("an opted-out project carries the key:\n%s", string(shared))
-	}
-
-	local, err := loadLocalOnly()
-	if err != nil {
-		t.Fatalf("loadLocalOnly: %v", err)
-	}
-	if local.Projects["mined"].AutoRetrospect {
-		t.Error("the flag was written to the local config")
-	}
+		Projects:    map[string]ProjectConfig{"mined": {Path: "/local/mined"}},
+	})
 
 	loaded, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !loaded.Projects["mined"].AutoRetrospect {
-		t.Error("mined auto_retrospect lost in the round-trip")
+	want := ProjectConfig{Path: "/local/mined", Store: "central", AutoLink: true, AutoClose: true, RegisteredAt: "2026-01-01T00:00:00Z"}
+	if got := loaded.Projects["mined"]; got != want {
+		t.Errorf("mined = %+v, want %+v", got, want)
 	}
-	if loaded.Projects["plain"].AutoRetrospect {
-		t.Error("plain auto_retrospect should read false when the key is absent")
+
+	if err := Save(loaded); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	raw, err := os.ReadFile(sharedPath)
+	if err != nil {
+		t.Fatalf("read shared config: %v", err)
+	}
+	if strings.Contains(string(raw), "auto_retrospect") {
+		t.Errorf("saved shared config still carries auto_retrospect:\n%s", raw)
 	}
 }
 

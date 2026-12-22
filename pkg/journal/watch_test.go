@@ -516,6 +516,75 @@ func TestWatchCycle_LocalCloseLandsOnce(t *testing.T) {
 	}
 }
 
+// A shared config written before auto_retrospect was retired still carries the
+// key. Loaded through the real config loader, it closes the ticket exactly as
+// any auto_close project does, and the close starts no loom and leaves no
+// retrospect marker.
+func TestWatchCycle_RetiredAutoRetrospectStartsNoLoom(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	loomDir := t.TempDir()
+	argv := filepath.Join(loomDir, "argv.txt")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\n", argv)
+	if err := os.WriteFile(filepath.Join(loomDir, "loom"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", loomDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	repoDir := initTestRepo(t)
+	centralRoot := filepath.Join(home, "central")
+	if err := os.MkdirAll(centralRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shared := "projects:\n  retired-retro:\n    store: central\n    auto_link: true\n    auto_close: true\n    auto_retrospect: true\n"
+	if err := os.WriteFile(filepath.Join(centralRoot, "config.yaml"), []byte(shared), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	localPath, err := project.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	local := fmt.Sprintf("central_root: %s\nprojects:\n  retired-retro:\n    path: %s\n", centralRoot, repoDir)
+	if err := os.WriteFile(localPath, []byte(local), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := project.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	entry := cfg.Projects["retired-retro"]
+
+	store := ticket.NewProjectFileStore(filepath.Join(centralRoot, "tickets", "retired-retro"), "retired-retro")
+	tk := mkTicket(t, store, "Retired retro leaf", ticket.StatusOpen)
+	commitFile(t, repoDir, "a.go", "package a\n", "Closes: ["+tk.ID+"] Land the leaf")
+
+	result, err := RunWatchCycle("retired-retro", entry, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Closed != 1 || result.Appended != 1 {
+		t.Fatalf("closed %d, appended %d, want 1 and 1: %v", result.Closed, result.Appended, result.Warnings)
+	}
+	if _, err := RunWatchCycle("retired-retro", entry, store); err != nil {
+		t.Fatal(err)
+	}
+
+	// A started child writes its argv after the cycle returns, so allow it the
+	// time a real run would take before concluding none was started.
+	time.Sleep(200 * time.Millisecond)
+	if raw, err := os.ReadFile(argv); err == nil {
+		t.Errorf("loom was invoked: %q", raw)
+	}
+	stateDir := filepath.Join(home, ".ticket", "state", "retired-retro")
+	if _, err := os.Stat(filepath.Join(stateDir, "retrospects.jsonl")); err == nil {
+		t.Error("retrospects.jsonl was written")
+	}
+}
+
 // removeWatchState deletes the machine-local watcher state for project, as a
 // fresh machine, a wiped state directory or a new home would have none.
 func removeWatchState(t *testing.T, project string) {
@@ -1294,6 +1363,21 @@ func runTestWatchCycle(t *testing.T, repoDir, jPath string, cfg project.ProjectC
 	}
 	result.Appended = len(toAppend)
 	return result, nil
+}
+
+func mkTicket(t *testing.T, store ticket.Store, title string, status ticket.Status) *ticket.Ticket {
+	t.Helper()
+	tk := &ticket.Ticket{
+		ID:       ticket.GenerateID(title),
+		Title:    title,
+		Type:     ticket.TypeFeature,
+		Status:   status,
+		Priority: 2,
+	}
+	if err := store.Create(tk); err != nil {
+		t.Fatal(err)
+	}
+	return tk
 }
 
 // testedTicket is an open ticket with a criterion a person checks.

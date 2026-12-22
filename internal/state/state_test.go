@@ -23,9 +23,8 @@ func unsetStoreRoot(t *testing.T) {
 
 func TestPathHelpersRefuseTraversingName(t *testing.T) {
 	helpers := map[string]func(string) (string, error){
-		"Dir":               Dir,
-		"MutationLogPath":   MutationLogPath,
-		"RetrospectLogPath": RetrospectLogPath,
+		"Dir":             Dir,
+		"MutationLogPath": MutationLogPath,
 	}
 
 	t.Run("home root", func(t *testing.T) {
@@ -75,14 +74,6 @@ func TestPathHelpersValidName(t *testing.T) {
 		if path != filepath.Join(want, "mutations.jsonl") {
 			t.Errorf("MutationLogPath = %q, want %q", path, filepath.Join(want, "mutations.jsonl"))
 		}
-
-		path, err = RetrospectLogPath("myproject")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if path != filepath.Join(want, "retrospects.jsonl") {
-			t.Errorf("RetrospectLogPath = %q, want %q", path, filepath.Join(want, "retrospects.jsonl"))
-		}
 	})
 
 	t.Run("override root", func(t *testing.T) {
@@ -98,14 +89,6 @@ func TestPathHelpersValidName(t *testing.T) {
 		}
 		if path != filepath.Join(want, "mutations.jsonl") {
 			t.Errorf("MutationLogPath = %q, want %q", path, filepath.Join(want, "mutations.jsonl"))
-		}
-
-		path, err = RetrospectLogPath("myproject")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if path != filepath.Join(want, "retrospects.jsonl") {
-			t.Errorf("RetrospectLogPath = %q, want %q", path, filepath.Join(want, "retrospects.jsonl"))
 		}
 	})
 }
