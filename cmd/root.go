@@ -68,7 +68,7 @@ Setup, Server & Journal:
   status                 System status and project overview
   sync                   Sync ticket changes to git
   serve                  Start MCP server on stdio
-  server --listen <addr> Serve one live ticket graph over loopback HTTP
+  server                 Serve the live graph and /api to bearer-token callers
   activate               Activate Root and cross-project parents
   watch start|stop|status|logs   Background git commit watcher
   recompute              Rebuild commit journal from git history

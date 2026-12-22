@@ -258,18 +258,7 @@ func runAudit(cmd *cobra.Command, args []string) error {
 	unreadable, _ := splitFileSkips(audit.SkippedFiles)
 
 	if jsonOutput {
-		if audit.Violations == nil {
-			audit.Violations = []ticket.ParentViolation{}
-		}
-		if audit.EpicStatus == nil {
-			audit.EpicStatus = []ticket.EpicStatusDrift{}
-		}
-		if audit.Content == nil {
-			audit.Content = []ticket.ContentIssue{}
-		}
-		if audit.ProjectNames == nil {
-			audit.ProjectNames = []ticket.ProjectNameIssue{}
-		}
+		audit.EmptyAsArrays()
 		data, err := json.MarshalIndent(audit, "", "  ")
 		if err != nil {
 			return err

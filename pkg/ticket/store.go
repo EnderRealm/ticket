@@ -182,8 +182,13 @@ type UnreadableTicketError struct {
 // machine wrote and arrived over a git remote, so it is quoted the way
 // ForeignNamespaceError quotes a stored ID: this text reaches a terminal.
 func (e *UnreadableTicketError) Error() string {
-	return fmt.Sprintf("ticket file %q exists but cannot be read as a ticket: %v", e.File, e.Err)
+	return fmt.Sprintf("ticket file %q %s: %v", e.File, UnreadableTicketText, e.Err)
 }
+
+// UnreadableTicketText is the stable part of UnreadableTicketError's message,
+// for a surface that receives the error as text — an MCP tool result relayed
+// by `tk server` — and has to tell a corrupt file from any other refusal.
+const UnreadableTicketText = "exists but cannot be read as a ticket"
 
 func (e *UnreadableTicketError) Unwrap() error { return e.Err }
 
@@ -622,13 +627,29 @@ func (s *FileStore) Update(t *Ticket) error {
 // and it is deliberate: the CAS protects a read-modify-write, which is where
 // the lost updates were.
 func (s *FileStore) updateLocked(t *Ticket) error {
+	w, err := s.stageUpdate(t)
+	if err != nil {
+		return err
+	}
+	if err := w.publish(); err != nil {
+		return err
+	}
+	w.log()
+	return nil
+}
+
+// stageUpdate is updateLocked up to the rename: every check the update is
+// judged by, then its bytes staged beside the file. Nothing is replaced until
+// the write is published, so a caller writing two tickets that must land
+// together stages both before publishing either.
+func (s *FileStore) stageUpdate(t *Ticket) (*stagedWrite, error) {
 	path, err := s.ticketFile(t.ID)
 	if err != nil {
-		return fmt.Errorf("update: %w", err)
+		return nil, fmt.Errorf("update: %w", err)
 	}
 	current, err := readRegular(path)
 	if os.IsNotExist(err) {
-		return fmt.Errorf("ticket %s not found", t.ID)
+		return nil, fmt.Errorf("ticket %s not found", t.ID)
 	}
 	// A file that is not regular — a symlink above all — is not read through,
 	// on the terms readFile refuses it: nothing outside the store gets to judge
@@ -639,19 +660,20 @@ func (s *FileStore) updateLocked(t *Ticket) error {
 	var irregular *irregularFileError
 	if errors.As(err, &irregular) {
 		if t.version != "" {
-			return fmt.Errorf("update %s: %w. Re-read it and apply the change again", t.ID, ErrConflict)
+			return nil, fmt.Errorf("update %s: %w. Re-read it and apply the change again", t.ID, ErrConflict)
 		}
-		if err := s.writeTicket(t, nil); err != nil {
-			return err
+		w, err := s.stageTicket(t, nil)
+		if err != nil {
+			return nil, err
 		}
-		s.logUpdate(nil, t)
-		return nil
+		w.logged = true
+		return w, nil
 	}
 	if err != nil {
-		return fmt.Errorf("update: %w", err)
+		return nil, fmt.Errorf("update: %w", err)
 	}
 	if t.version != "" && versionOf(current) != t.version {
-		return fmt.Errorf("update %s: %w. Re-read it and apply the change again", t.ID, ErrConflict)
+		return nil, fmt.Errorf("update %s: %w. Re-read it and apply the change again", t.ID, ErrConflict)
 	}
 	// The verdict ledger is append-only, and every surface's write reaches this
 	// one choke point, so no call site carries a rule of its own. Keyed on the
@@ -671,42 +693,44 @@ func (s *FileStore) updateLocked(t *Ticket) error {
 	if err != nil {
 		receipts, rawErr := carriesReceipts(current)
 		if rawErr != nil {
-			return fmt.Errorf("update %s: %w; whether the file holds action receipts cannot be established, and this write would replace any it holds; repair %s by hand so it parses, then retry", t.ID, err, path)
+			return nil, fmt.Errorf("update %s: %w; whether the file holds action receipts cannot be established, and this write would replace any it holds; repair %s by hand so it parses, then retry", t.ID, err, path)
 		}
 		if receipts {
-			return fmt.Errorf("update %s: %w; the file's actions block holds receipts this write would replace; repair %s by hand so it parses, then retry", t.ID, err, path)
+			return nil, fmt.Errorf("update %s: %w; the file's actions block holds receipts this write would replace; repair %s by hand so it parses, then retry", t.ID, err, path)
 		}
 	}
 	if err == nil {
 		if !verdictsAppendOnly(prior.Verdicts, t.Verdicts) {
-			return fmt.Errorf("update %s: verdict rows are append-only — a correction is a new row, and this write would drop or rewrite recorded rows", t.ID)
+			return nil, fmt.Errorf("update %s: verdict rows are append-only — a correction is a new row, and this write would drop or rewrite recorded rows", t.ID)
 		}
 		// Only the rows this write adds are judged. Validating the whole slice
 		// would make a ticket that synced in an invalid row permanently
 		// unwritable, since append-only requires every write to preserve it.
 		for _, row := range t.Verdicts[len(prior.Verdicts):] {
 			if err := ValidateVerdictRow(row); err != nil {
-				return fmt.Errorf("update %s: %w", t.ID, err)
+				return nil, fmt.Errorf("update %s: %w", t.ID, err)
 			}
 		}
 		// The action receipts, on the same terms.
 		if !actionsAppendOnly(prior.Actions, t.Actions) {
-			return fmt.Errorf("update %s: action receipts are append-only — this write would drop or rewrite recorded receipts", t.ID)
+			return nil, fmt.Errorf("update %s: action receipts are append-only — this write would drop or rewrite recorded receipts", t.ID)
 		}
 		for _, receipt := range t.Actions[len(prior.Actions):] {
 			if err := ValidateActionReceipt(receipt); err != nil {
-				return fmt.Errorf("update %s: %w", t.ID, err)
+				return nil, fmt.Errorf("update %s: %w", t.ID, err)
 			}
 		}
 	}
-	if err := s.writeTicket(t, prior); err != nil {
-		return err
+	w, err := s.stageTicket(t, prior)
+	if err != nil {
+		return nil, err
 	}
-	// The bytes the write replaced are what the log diffs against. This is the
-	// hook for Mutate as well as Update — mutate writes through here — so a note,
-	// a dep and a link are each recorded as themselves.
-	s.logUpdate(current, t)
-	return nil
+	// The bytes the write replaced are what the log diffs against, and what a
+	// restore puts back. This is the hook for Mutate as well as Update — mutate
+	// writes through here — so a note, a dep and a link are each recorded as
+	// themselves.
+	w.logged, w.current = true, current
+	return w, nil
 }
 
 // saveEdit writes an edit, recording the abandon intent when the writer set an
@@ -1283,11 +1307,35 @@ func createWriteTemp(dir string, perm fs.FileMode) (*os.File, error) {
 // temp file itself, and a stranded file is inert: it parses as nothing, and
 // listStored and Resolve select on the `.md` suffix it does not have.
 func (s *FileStore) writeTicket(t, prior *Ticket) error {
+	w, err := s.stageTicket(t, prior)
+	if err != nil {
+		return err
+	}
+	return w.publish()
+}
+
+// stagedWrite is a ticket's new bytes in a temp file beside its file, not yet
+// renamed over it. current is what the file held, for the mutation log and
+// for restore; logged says publishing it is an update the log records.
+type stagedWrite struct {
+	s       *FileStore
+	t       *Ticket
+	path    string
+	tmp     string
+	data    []byte
+	current []byte
+	logged  bool
+}
+
+// stageTicket is writeTicket up to the rename: the ticket stamped and
+// serialized, and its bytes written to a temp file at the mode the rename
+// will publish.
+func (s *FileStore) stageTicket(t, prior *Ticket) (*stagedWrite, error) {
 	// Resolve the path before the stamping below, which mutates the caller's
 	// ticket: a rejected ID must not leave it looking as if it were persisted.
 	path, err := s.ticketFile(t.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stampTimestamps(t, prior)
 	// The abandon intent is an epic's alone. Cleared at the write choke point
@@ -1310,9 +1358,19 @@ func (s *FileStore) writeTicket(t, prior *Ticket) error {
 	}
 	data, err := Serialize(t)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
+	tmp, err := stageFile(s.Dir, path, data)
+	if err != nil {
+		return nil, err
+	}
+	return &stagedWrite{s: s, t: t, path: path, tmp: tmp, data: data}, nil
+}
+
+// stageFile writes data to a new temp file in dir, at the mode a rename over
+// path should publish, and returns its name.
+func stageFile(dir, path string, data []byte) (string, error) {
 	// The mode the rename is about to publish. os.WriteFile left an existing
 	// file's mode untouched and created a new one at 0644 masked by the umask;
 	// a temp file plus rename publishes whatever the temp file carries, so both
@@ -1338,11 +1396,11 @@ func (s *FileStore) writeTicket(t, prior *Ticket) error {
 		// The owner-write bit is what such a chmod leaves; a file owned by
 		// another user is not modelled — a store belongs to one user.
 		if info.Mode().Perm()&0o200 == 0 {
-			return &fs.PathError{Op: "write", Path: path, Err: fs.ErrPermission}
+			return "", &fs.PathError{Op: "write", Path: path, Err: fs.ErrPermission}
 		}
 		inherit = info.Mode().Perm()
 	case err != nil && !os.IsNotExist(err):
-		return err
+		return "", err
 	}
 
 	// A new file carries its create mode from the open. An inherited mode is
@@ -1356,31 +1414,37 @@ func (s *FileStore) writeTicket(t, prior *Ticket) error {
 	if inherit != 0 {
 		perm = inherit
 	}
-	tmp, err := createWriteTemp(s.Dir, perm)
+	tmp, err := createWriteTemp(dir, perm)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if inherit != 0 {
 		if err := tmp.Chmod(inherit); err != nil {
 			tmp.Close()
 			os.Remove(tmp.Name())
-			return err
+			return "", err
 		}
 	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		os.Remove(tmp.Name())
-		return err
+		return "", err
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
+}
+
+// publish renames the staged bytes over the ticket's file.
+func (w *stagedWrite) publish() error {
+	if err := os.Rename(w.tmp, w.path); err != nil {
+		os.Remove(w.tmp)
 		return err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	t.version = versionOf(data)
+	t, s := w.t, w.s
+	t.version = versionOf(w.data)
 	// v7 retired the review system and the parser strips a legacy
 	// `## Review Log` out of every body it reads, so this write is the moment
 	// the section leaves the file. Reported here rather than at the parse: a
@@ -1394,6 +1458,35 @@ func (s *FileStore) writeTicket(t, prior *Ticket) error {
 	if t.droppedReviewLog > 0 {
 		Warnf("warning: ticket %q: this write dropped a legacy Review Log section of %d bytes from its body — the section has not been read since v7 retired the review system, and its content stays recoverable from the store's git history\n", qualifyForStore(s, t.ID), t.droppedReviewLog)
 		t.droppedReviewLog = 0
+	}
+	return nil
+}
+
+// discard removes a staged write that will not be published.
+func (w *stagedWrite) discard() {
+	os.Remove(w.tmp)
+}
+
+// log records a published update in the mutation log.
+func (w *stagedWrite) log() {
+	if w.logged {
+		w.s.logUpdate(w.current, w.t)
+	}
+}
+
+// restore puts back the bytes a published update replaced, for a caller
+// whose companion write failed after this one landed.
+func (w *stagedWrite) restore() error {
+	if w.current == nil {
+		return fmt.Errorf("%s held no regular file to restore", w.path)
+	}
+	tmp, err := stageFile(w.s.Dir, w.path, w.current)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, w.path); err != nil {
+		os.Remove(tmp)
+		return err
 	}
 	return nil
 }

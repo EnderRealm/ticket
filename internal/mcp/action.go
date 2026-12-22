@@ -11,11 +11,18 @@ import (
 // The stable prefixes of the three refusals a caller has to tell apart from a
 // text result: a stale precondition is re-read and decided again, an action
 // conflict is a bug in the caller's action identity, and a refused transition
-// is not retried at all.
+// is not retried at all. Exported so a surface relaying these results — `tk
+// server`'s /api — can tell them apart by the same constants.
 const (
-	preconditionConflictPrefix = "precondition conflict: "
-	actionConflictPrefix       = "action conflict: "
-	transitionRefusedPrefix    = "transition not permitted: "
+	PreconditionConflictPrefix = "precondition conflict: "
+	ActionConflictPrefix       = "action conflict: "
+	TransitionRefusedPrefix    = "transition not permitted: "
+	// SnapshotChangedPrefix opens ticket_list's refusal of a page asked for
+	// against a revision the store has moved past.
+	SnapshotChangedPrefix = "snapshot changed: "
+	// UnreadablePrefix opens ticket_show's report of a ticket whose file
+	// exists but cannot be read as a ticket.
+	UnreadablePrefix = "ticket unreadable: "
 )
 
 // actionResultJSON is the response of both action tools: the ticket as the
@@ -32,11 +39,11 @@ type actionResultJSON struct {
 func actionError(what string, err error) (*mcp.CallToolResult, error) {
 	switch {
 	case errors.Is(err, ticket.ErrConflict):
-		return errResult("%s%v", preconditionConflictPrefix, err)
+		return errResult("%s%v", PreconditionConflictPrefix, err)
 	case errors.Is(err, ticket.ErrActionConflict):
-		return errResult("%s%v", actionConflictPrefix, err)
+		return errResult("%s%v", ActionConflictPrefix, err)
 	case errors.Is(err, ticket.ErrTransitionNotPermitted):
-		return errResult("%s%v", transitionRefusedPrefix, err)
+		return errResult("%s%v", TransitionRefusedPrefix, err)
 	}
 	return errResult("failed to %s: %v", what, err)
 }

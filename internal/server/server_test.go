@@ -3,10 +3,11 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("HOME", dir)
 	os.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
+	eventPoll = 50 * time.Millisecond
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -90,6 +92,36 @@ func mk(id string, typ ticket.TicketType, status ticket.Status, parent string, d
 	}
 }
 
+// The callers every test start admits: the owner, and one configured client.
+const (
+	ownerName   = "steve"
+	ownerToken  = "owner-token-5d1c0b7e"
+	clientName  = "weft"
+	clientToken = "client-token-a83f22d4"
+)
+
+func tokenHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// testClients writes the clients file `tk server --clients` reads, mode 0600,
+// and loads it.
+func testClients(t *testing.T) *Clients {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "clients.yaml")
+	data := fmt.Sprintf("clients:\n  - name: %s\n    owner: true\n    token_sha256: %s\n  - name: %s\n    token_sha256: %s\n",
+		ownerName, tokenHash(ownerToken), clientName, tokenHash(clientToken))
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clients, err := LoadClients(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return clients
+}
+
 // running is one start of the service.
 type running struct {
 	url  string
@@ -99,16 +131,17 @@ type running struct {
 
 // start runs the service the way `tk server` does, on an ephemeral loopback
 // port, and stops it at cleanup if the test has not.
-func start(t *testing.T, ms *ticket.MultiStore) *running {
+func start(t *testing.T, root string, ms *ticket.MultiStore) *running {
 	t.Helper()
 	ln, err := Listen("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	clients := testClients(t)
 	live := ticket.NewLive(ms)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, live, ln) }()
+	go func() { done <- Serve(ctx, live, root, clients, ln) }()
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
@@ -175,17 +208,9 @@ func (g graphResponse) rows(t *testing.T) map[string]graphRow {
 
 func getGraph(t *testing.T, url string) graphResponse {
 	t.Helper()
-	resp, err := http.Get(url + "/graph")
-	if err != nil {
-		t.Fatalf("GET /graph: %v", err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /graph: %d %s", resp.StatusCode, body)
+	status, body := apiGet(t, url, ownerToken, "/api/graph")
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/graph: %d %s", status, body)
 	}
 	var g graphResponse
 	if err := json.Unmarshal(body, &g); err != nil {
@@ -198,6 +223,22 @@ func getGraph(t *testing.T, url string) graphResponse {
 // from an MCP server built over its own MultiStore — what `tk serve` answers
 // an agent with on the same data.
 func mcpList(t *testing.T, root string) map[string]any {
+	t.Helper()
+	text, isErr := mcpCall(t, root, "ticket_list", map[string]any{"all_projects": true, "include_closed": true, "limit": 0})
+	if isErr {
+		t.Fatalf("ticket_list: %s", text)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// mcpCall is one tool call to an MCP server built over its own MultiStore of
+// the store at root, the way `tk serve` runs: the result's text and whether
+// the tool refused.
+func mcpCall(t *testing.T, root, name string, args map[string]any) (string, bool) {
 	t.Helper()
 	server := ticketmcp.NewServer(ticket.NewMultiStore(filepath.Join(root, "tickets")), "", root)
 	st, ct := mcp.NewInMemoryTransports()
@@ -216,18 +257,11 @@ func mcpList(t *testing.T, root string) map[string]any {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "ticket_list",
-		Arguments: map[string]any{"all_projects": true, "include_closed": true, "limit": 0},
-	})
-	if err != nil || result.IsError {
-		t.Fatalf("ticket_list: %v %+v", err, result)
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
 	}
-	var out map[string]any
-	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
-		t.Fatal(err)
-	}
-	return out
+	return result.Content[0].(*mcp.TextContent).Text, result.IsError
 }
 
 // AC1: the service started on an existing store answers with what tk reads
@@ -235,7 +269,7 @@ func mcpList(t *testing.T, root string) map[string]any {
 // statuses and partial-read diagnostics.
 func TestGraphMatchesWhatTkReads(t *testing.T) {
 	root, ms := fixture(t)
-	srv := start(t, ms)
+	srv := start(t, root, ms)
 	g := getGraph(t, srv.url)
 
 	snap, err := ticket.NewMultiStore(filepath.Join(root, "tickets")).Snapshot()
@@ -327,7 +361,7 @@ func TestGraphMatchesWhatTkReads(t *testing.T) {
 // next read of the service shows.
 func TestReadersShareOneGraphAndCompetingWritesLandOnce(t *testing.T) {
 	root, ms := fixture(t)
-	srv := start(t, ms)
+	srv := start(t, root, ms)
 	if got := srv.live.Builds(); got != 1 {
 		t.Fatalf("builds after start = %d, want 1", got)
 	}
@@ -470,7 +504,7 @@ func TestAcknowledgedChangesSurviveRestartAndRefusalsChangeNothing(t *testing.T)
 	root, ms := fixture(t)
 	path := filepath.Join(root, "tickets", "loom", "l-0004.md")
 
-	first := start(t, ms)
+	first := start(t, root, ms)
 	if _, err := ticket.ClaimTicket(first.live.Store(), "loom/l-0004", "agent-a", time.Hour, false); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -488,7 +522,7 @@ func TestAcknowledgedChangesSurviveRestartAndRefusalsChangeNothing(t *testing.T)
 		t.Fatalf("the acknowledged claim is not in the markdown:\n%s", data)
 	}
 
-	second := start(t, ticket.NewMultiStore(filepath.Join(root, "tickets")))
+	second := start(t, root, ticket.NewMultiStore(filepath.Join(root, "tickets")))
 	g := getGraph(t, second.url)
 	if g.Snapshot != acknowledged {
 		t.Errorf("rebuilt snapshot %s, acknowledged %s", g.Snapshot, acknowledged)
@@ -552,7 +586,7 @@ func TestStartFailsWhenTheStoreCannotBeRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Serve(context.Background(), ticket.NewLive(ms), ln); err == nil {
+	if err := Serve(context.Background(), ticket.NewLive(ms), root, testClients(t), ln); err == nil {
 		t.Fatal("Serve started over a store it cannot read")
 	}
 }

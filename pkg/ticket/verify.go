@@ -1163,12 +1163,23 @@ func FormatVerifyRecord(results []VerifyResult, prov VerifyProvenance, at time.T
 func RecordVerify(store Store, id, record, acceptanceID string) error {
 	_, err := Mutate(store, id, func(t *Ticket) error {
 		if now := CriteriaIdentity(ParseCriteria(AcceptanceCriteria(t.Body))); now != acceptanceID {
-			return fmt.Errorf("acceptance criteria of %s changed during verification (ran %s, ticket now has %s); results not recorded", t.ID, acceptanceID, now)
+			return &CriteriaChangedError{ID: t.ID, Ran: acceptanceID, Now: now}
 		}
 		t.Body = UpdateSection(t.Body, "Test Results", record)
 		return nil
 	})
 	return err
+}
+
+// CriteriaChangedError is RecordVerify's refusal of a record whose criteria
+// are no longer the ticket's: Ran is the acceptance identity the results were
+// produced against, Now the one the ticket holds.
+type CriteriaChangedError struct {
+	ID, Ran, Now string
+}
+
+func (e *CriteriaChangedError) Error() string {
+	return fmt.Sprintf("acceptance criteria of %s changed during verification (ran %s, ticket now has %s); results not recorded", e.ID, e.Ran, e.Now)
 }
 
 // VerifyReport is the structured result of a verify run, shared by the CLI's

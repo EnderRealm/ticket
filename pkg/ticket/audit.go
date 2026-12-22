@@ -426,6 +426,24 @@ type AuditReport struct {
 	ProjectNames []ProjectNameIssue `json:"project_names"`
 }
 
+// EmptyAsArrays sets each nil list JSON always carries to an empty one, so a
+// clean section encodes as [] rather than null — the shape `tk audit --json`
+// and `tk server`'s /api/audit both answer with.
+func (r *AuditReport) EmptyAsArrays() {
+	if r.Violations == nil {
+		r.Violations = []ParentViolation{}
+	}
+	if r.EpicStatus == nil {
+		r.EpicStatus = []EpicStatusDrift{}
+	}
+	if r.Content == nil {
+		r.Content = []ContentIssue{}
+	}
+	if r.ProjectNames == nil {
+		r.ProjectNames = []ProjectNameIssue{}
+	}
+}
+
 // ProjectNameOutsideGrammar is the audit cause for a project registered under a
 // name outside project.NamePattern.
 const ProjectNameOutsideGrammar = "project-name"

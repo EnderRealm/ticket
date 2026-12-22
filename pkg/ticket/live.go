@@ -46,10 +46,17 @@ type Live struct {
 // NewLive returns a Live over the central store m is rooted in. Nothing is
 // read until the first Snapshot.
 func NewLive(m *MultiStore) *Live {
-	return &Live{store: m, c: centralForMulti(m)}
+	l := &Live{c: centralForMulti(m)}
+	view := *m
+	view.live = l
+	l.store = &view
+	return l
 }
 
-// Store is the store writes go through.
+// Store is the store writes go through. Its Snapshot, List and ListWithSkips
+// read this Live's graph, so a consumer reading and writing through it — the
+// MCP tools `tk server` reaches — reads the one shared graph rather than
+// building its own. Get still reads the ticket's file.
 func (l *Live) Store() *MultiStore {
 	return l.store
 }

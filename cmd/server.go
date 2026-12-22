@@ -19,19 +19,36 @@ var serverCmd = &cobra.Command{
 		"start, and a store that cannot be read fails the start. Each read checks the\n" +
 		"store's files and rebuilds the graph only when they changed, so writes by tk\n" +
 		"serve, the CLI or a hand edit are seen on the next read.\n\n" +
-		"--listen must be a loopback IP and port (127.0.0.1 or ::1): the service has no\n" +
-		"authentication. Endpoints: GET /healthz, and GET /graph, which returns the\n" +
-		"snapshot token, complete, namespaces, diagnostics and every ticket as a\n" +
-		"ticket_list row. Store resolution is serve's, TK_STORE_ROOT included. It runs\n" +
-		"no sync and no journal watch. Start, stop and every graph rebuild are logged\n" +
-		"to stderr.",
-	Example: `  tk server --listen 127.0.0.1:7600
-  curl -s 127.0.0.1:7600/graph | jq .snapshot`,
+		"--listen must be a loopback IP and port (127.0.0.1 or ::1). --clients names\n" +
+		"the clients file: a YAML list of callers, each a name and the sha256 (hex) of\n" +
+		"its bearer token, exactly one marked owner. The file must be mode 0600, and a\n" +
+		"missing or malformed one fails the start. Every /api request, the event\n" +
+		"stream included, needs Authorization: Bearer <token>; the caller's name is the\n" +
+		"source of its writes, so TK_SOURCE in the environment fails the start.\n\n" +
+		"Endpoints: GET /healthz (no auth, no ticket data); GET /api/status,\n" +
+		"/api/graph, /api/audit and /api/events (Server-Sent Events, one event per\n" +
+		"revision); POST /api/<tool> with an MCP tool's arguments as the JSON body,\n" +
+		"answering with that tool's result (ticket_verify and its status and cancel\n" +
+		"are not served); POST /api/verification_reports to record a verify run made\n" +
+		"elsewhere. Errors are {\"error\", \"kind\"} with an HTTP status; docs/api.md\n" +
+		"has the contract. Store resolution is serve's, TK_STORE_ROOT included. It runs\n" +
+		"no sync and no journal watch. Start, stop, every graph rebuild and every\n" +
+		"request's caller are logged to stderr; tokens never are.",
+	Example: `  printf %s "$TOKEN" | shasum -a 256    # the token_sha256 for the clients file
+  tk server --listen 127.0.0.1:7600 --clients ~/.ticket/server-clients.yaml
+  printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- 127.0.0.1:7600/api/status | jq .snapshot
+  # printf is a shell builtin and curl reads the header from stdin, so the
+  # token never appears in a process's arguments.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
 		addr, _ := cmd.Flags().GetString("listen")
-		store, _, err := serveStore()
+		clientsPath, _ := cmd.Flags().GetString("clients")
+		clients, err := server.LoadClients(clientsPath)
+		if err != nil {
+			return err
+		}
+		store, root, err := serveStore()
 		if err != nil {
 			return err
 		}
@@ -41,12 +58,14 @@ var serverCmd = &cobra.Command{
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return server.Serve(ctx, ticket.NewLive(store), ln)
+		return server.Serve(ctx, ticket.NewLive(store), root, clients, ln)
 	},
 }
 
 func init() {
 	serverCmd.Flags().String("listen", "", "loopback address to serve on, e.g. 127.0.0.1:7600 (required)")
+	serverCmd.Flags().String("clients", "", "clients file naming every caller by token hash, mode 0600 (required)")
 	serverCmd.MarkFlagRequired("listen")
+	serverCmd.MarkFlagRequired("clients")
 	rootCmd.AddCommand(serverCmd)
 }

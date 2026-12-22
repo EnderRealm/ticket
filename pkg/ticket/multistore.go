@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/EnderRealm/ticket/v8/internal/project"
@@ -21,6 +22,12 @@ var _ Store = (*MultiStore)(nil)
 type MultiStore struct {
 	rootDir string
 	Source  string
+
+	// live, set on the store a Live hands out, is the graph Snapshot, List and
+	// ListWithSkips answer from instead of reading the store again. A copy made
+	// by WithSource keeps it, so a caller that attributes its writes still
+	// reads the shared graph.
+	live *Live
 }
 
 // NewMultiStore creates a MultiStore rooted at the given directory.
@@ -100,11 +107,13 @@ func (m *MultiStore) List() ([]*Ticket, error) {
 // listing yields, stamped with their project, and the namespaces that could
 // not be read at all.
 func (m *MultiStore) ListWithSkips() ([]*Ticket, []FileSkip, error) {
-	snap, err := centralForMulti(m).snapshot()
+	snap, err := m.Snapshot()
 	if err != nil {
 		return nil, nil, err
 	}
-	return snap.Tickets, snap.Skips, nil
+	// Copied because a Live-backed store's snapshot is shared, and a caller may
+	// reorder its listing in place; the tickets themselves stay read-only.
+	return slices.Clone(snap.Tickets), snap.Skips, nil
 }
 
 // ListFromSnapshot is List over a snapshot the caller already holds, the
@@ -119,6 +128,9 @@ func (m *MultiStore) ListFromSnapshot(snap *Snapshot) []*Ticket {
 // store lock. The public read of the graph for a consumer that needs
 // relationships rather than a listing.
 func (m *MultiStore) Snapshot() (*Snapshot, error) {
+	if m.live != nil {
+		return m.live.Snapshot()
+	}
 	return centralForMulti(m).snapshot()
 }
 

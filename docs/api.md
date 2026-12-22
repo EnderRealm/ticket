@@ -1,0 +1,262 @@
+# `tk server` HTTP API
+
+`tk server --listen 127.0.0.1:<port> --clients <file>` serves one live graph of the central
+store. Everything under `/api` is the same ticket operations `tk serve` offers over MCP,
+answered off that graph, to the callers the clients file names. Studio's Caddy forwards
+`https://tk.enderrealm.com` to the loopback port.
+
+## Authentication
+
+Every `/api` request, the event stream included, carries `Authorization: Bearer <token>`.
+Nothing else on a request identifies a caller: behind Caddy every request arrives from
+`127.0.0.1`, any local uid can reach the loopback port, and `X-Forwarded-For`, `Host` and
+`Tailscale-*` headers are ignored. A request without a token naming a configured client is
+answered `401` with `WWW-Authenticate: Bearer realm="tk"` and the error body below, before
+anything is read or written.
+
+The authenticated caller's name is the `source` of every write it makes: the mutation log,
+an action receipt, a test's or mark's `by`, a verdict row. A `source` argument in a body is
+refused with `400`. `tk server` refuses to start with `TK_SOURCE` set, since the store would
+attribute every write to it instead.
+
+`GET /healthz` needs no token and carries no ticket data (`ok`).
+
+### The clients file
+
+YAML, mode `0600` (no group or other permission bits), exactly one client marked `owner`:
+
+```yaml
+clients:
+  - name: steve
+    owner: true
+    token_sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+  - name: weft
+    token_sha256: 60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752
+```
+
+Hash a token for it with `printf %s "$TOKEN" | shasum -a 256`. Keep a token out of every
+process's arguments, where other local users can read it: `printf` is a shell builtin, and
+curl reads the header from stdin with `-H @-`, as in the example below. The start is refused when the
+file is missing, has any group or other permission bit, has no owner or more than one, has an
+entry with no name, repeats a name, or holds a hash that is not 64 hex characters or that two
+clients share. The file is read at start; restart the server after editing it. The log names
+the caller of each request and never a token.
+
+## Errors
+
+Every refusal is JSON with an HTTP status:
+
+```json
+{"error": "<the operation's own message>", "kind": "<class>"}
+```
+
+| Status | `kind` | Meaning |
+|---|---|---|
+| 400 | `bad_request` | The body is not a JSON object, an argument is unknown or mistyped, or `source` or `repo` was passed |
+| 401 | `unauthenticated` | No bearer token naming a configured client |
+| 404 | `not_found` | A ticket the call names does not exist |
+| 404 | `unknown_operation` | No such operation |
+| 404 | `not_served` | An operation that runs commands on the server host (`ticket_verify`, `ticket_verify_status`, `ticket_verify_cancel`) |
+| 409 | `snapshot_changed` | A later page asked for against a revision the store has moved past; the message names the new token |
+| 409 | `precondition_conflict` | `ticket_apply_action` or `ticket_edit` held against a state the ticket has left; re-read and decide again |
+| 409 | `action_conflict` | The action ID was already used with different content |
+| 409 | `claim_conflict` | Another owner holds a live claim |
+| 409 | `conflict` | The ticket's file changed under the write; re-read and apply again |
+| 409 | `criteria_changed` | A verification report against criteria the ticket no longer has |
+| 422 | `transition_not_permitted` | The transition does not apply to the ticket |
+| 422 | `unreadable` | The ticket's file exists and cannot be read as a ticket, on any operation naming it |
+| 422 | `refused` | Any other refusal by the operation, with its message |
+| 503 | `unavailable` | The store cannot be read (every endpoint, tool calls included, answers this before running anything), the server is stopping, or `/api/audit` cannot read the ticket config |
+
+## Telling outcomes apart
+
+**The service is unavailable.** The connection is refused (the server is not running), or
+Caddy answers `502`, or the server answers `503`:
+
+```
+$ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- -o /dev/null -w '%{http_code}\n' https://tk.enderrealm.com/api/status
+502
+```
+```json
+{"error": "read the ticket graph: open /…/tickets: permission denied", "kind": "unavailable"}
+```
+
+**The snapshot is incomplete.** `200`, with `complete: false` and the files that were not
+read in `skipped_files` (listings) or `diagnostics` (`/api/status`, `/api/graph`). The rows
+are real but may be missing the tickets those files hold, and no epic reads done or closed:
+
+```json
+{
+  "tickets": [{"id": "warp/e-0005", "title": "Release", "status": "open", "type": "epic", "priority": 2, "deps": [], "links": [], "created": "2026-01-01T00:00:00Z", "workflow_kind": "coding"}],
+  "total": 3, "offset": 0, "limit": 1,
+  "snapshot": "22555c467591304847d4459d42f2e45cb284d2935518b3115fd1052e1f9b6c4b",
+  "complete": false,
+  "namespaces": ["_root", "loom", "warp"],
+  "skipped_files": [
+    {"project": "loom", "file": "broken-9999.md", "kind": "unreadable",
+     "error": "parsing frontmatter: yaml: line 2: mapping values are not allowed in this context",
+     "epic_status_degraded": true}
+  ]
+}
+```
+
+**The ticket is unknown.** `404`, `not_found`:
+
+```
+POST /api/ticket_show  {"id": "loom/nope-0000"}
+```
+```json
+{"error": "ticket not found: project loom: ticket nope-0000 not found", "kind": "not_found"}
+```
+
+**The result is empty.** `200`, an empty array and `complete: true`, with no `skipped_files`:
+
+```
+POST /api/ticket_list  {"project": "vacant"}
+```
+```json
+{"tickets": [], "total": 0, "offset": 0, "limit": 50,
+ "snapshot": "0d6c…", "complete": true, "namespaces": ["_root", "loom", "vacant", "warp"]}
+```
+
+An empty result with `complete: false` is not known to be empty.
+
+## Endpoints
+
+### `GET /api/status`
+
+The current revision and who is asking.
+
+```json
+{
+  "snapshot": "22555c467591304847d4459d42f2e45cb284d2935518b3115fd1052e1f9b6c4b",
+  "complete": false,
+  "namespaces": ["_root", "loom", "warp"],
+  "diagnostics": ["\"loom/broken-9999.md\" (unreadable): parsing frontmatter: yaml: line 2: mapping values are not allowed in this context"],
+  "caller": "steve",
+  "owner": true
+}
+```
+
+### `GET /api/graph`
+
+The whole graph off one reading: `snapshot`, `complete`, `namespaces`, `diagnostics` and
+`tickets`, every ticket as a `ticket_list` row.
+
+### `GET /api/audit`
+
+`tk audit --json`'s report over the whole store: `violations`, `epic_status`, `content`,
+`skipped`, `skipped_files`, `project_names`. A single ticket's findings are `ticket_show`'s
+`audit`.
+
+### `POST /api/<tool>`
+
+Every `tk serve` MCP tool but the three `not_served` ones, by name, with the tool's arguments
+as the JSON body (`{}` or an empty body for none). A `200` body is the tool's result exactly as
+MCP returns it; the tool descriptions (`tk serve`, `tools/list`) and the README document each
+one. Reads: `ticket_list`, `ticket_show`, `ticket_search`, `ticket_ready`, `ticket_frontier`,
+`ticket_blocked`, `ticket_inbox`, `ticket_criteria`, `ticket_verdict_current`, and
+`ticket_store_info` (the store's projects and which are unregistered). Writes: `ticket_create`,
+`ticket_edit`, `ticket_delete`, `ticket_add_note`, `ticket_dep`, `ticket_link`,
+`ticket_attach`, `ticket_claim`, `ticket_release`, `ticket_apply_action`, `ticket_discover`,
+`ticket_verdict_record`.
+
+`repo` on `ticket_create` and `ticket_discover` is refused: it names a checkout on the server
+host. Name the destination with `project`.
+
+```
+POST /api/ticket_claim
+Authorization: Bearer <token>
+
+{"id": "loom/l-0004", "owner": "weft-run-17", "ttl": "90m"}
+```
+```json
+{"error": "claim conflict: loom/l-0004 is claimed by steve-session on studio until 2026-12-22T19:00:00Z", "kind": "claim_conflict"}
+```
+
+**Paging.** `ticket_list` takes `limit` and `offset`; pass the first page's `snapshot` on every
+later page. A store that changed in between is `409 snapshot_changed`, naming the new token;
+restart from offset 0 with it.
+
+```json
+{"error": "snapshot changed: the store was modified since 22555c46… was issued; restart from offset 0 with snapshot 9b0e17…", "kind": "snapshot_changed"}
+```
+
+**Conflicting writes.** Hold a write against what was read by passing the `precondition`
+`ticket_show` returned: `ticket_apply_action` takes it with a stable `action_id`, and
+`ticket_edit` takes it for a field edit. A stale precondition is `409 precondition_conflict`
+and writes nothing; re-read and decide again. An edit without one makes no claim about the
+state it was decided on and applies to whatever the ticket holds, so a second client's edit
+of the same field from an older read overwrites the first. Resending the same `action_id`
+with the same content after a lost response answers `replayed: true` and applies nothing
+twice.
+
+### `POST /api/verification_reports`
+
+Records a verify run made where the code is — `tk verify --json` on the caller's machine — as
+the ticket's Test Results, the record `tk verify` writes. Nothing runs on the server. The body
+is the verify report, so the CLI's output posts as it stands, with the ticket's project in the
+`project` query parameter:
+
+```
+tk verify <id> --json | curl -s -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") \
+  -H 'Content-Type: application/json' --data-binary @- \
+  'https://tk.enderrealm.com/api/verification_reports?project=<project>'
+```
+
+`tk verify --json` prints the ticket's ID bare, and the same bare ID can name a ticket in
+several projects. With `?project=`, a bare `id` is qualified with that project, and a
+qualified `id` in another project is `400 bad_request`. Without it, a bare `id` is looked up
+in every project, and one found in more than one is `422 refused` (`ambiguous ID … found in
+projects: …`); a qualified `id` needs no `project`.
+
+A hand-built report needs only the fields below:
+
+```json
+{
+  "id": "loom/reported-4c1e",
+  "acceptance_id": "a1f3…",
+  "candidate": "0123abcd",
+  "dir": "/Users/dev/worktrees/reported",
+  "results": [
+    {"criterion": "the marker is written", "command": "touch /tmp/ran", "status": "pass", "exit_code": 0},
+    {"criterion": "the docs read well", "status": "unverified"}
+  ]
+}
+```
+
+`acceptance_id` is `ticket_criteria`'s (or the report's), `dir` the directory the commands ran
+in, `candidate` (optional) the caller's name for what was under test, `implementation`
+(optional) the project `dir` is a checkout of. `results` is one per criterion in
+`ticket_criteria`'s order, each in the verify report's result shape; `status` is `pass`,
+`fail`, `refused`, `unverified` or `waiting`, and `exit_code` and `output` are recorded. The
+criterion text is the ticket's own. `summary`, `ok`, `context`, `record_error` and a result's
+`output_file` and `argv` are accepted and not recorded: the summary is derived again, and the
+rest describe the caller's machine. `id`, `acceptance_id` and `dir` are required; any other
+field is `400`.
+
+Answers the verify report (`id`, `dir`, `acceptance_id`, `candidate`, `summary`, `ok`,
+`results`). Criteria that changed since `acceptance_id` was read are `409 criteria_changed`
+and nothing is recorded; a count of results other than the criteria's is `422 refused`; an
+unknown ticket is `404 not_found`, and one whose file cannot be read is `422 unreadable`.
+
+### `GET /api/events`
+
+Server-Sent Events, one `revision` event per revision of the graph. The event's `id` is the
+snapshot token:
+
+```
+id: 22555c467591304847d4459d42f2e45cb284d2935518b3115fd1052e1f9b6c4b
+event: revision
+data: {"snapshot":"22555c467591304847d4459d42f2e45cb284d2935518b3115fd1052e1f9b6c4b","complete":false}
+
+```
+
+The current revision is sent at connect, unless `Last-Event-ID` already names it; after that,
+an event is sent whenever the revision changes — at once after a write through `/api`, and
+within a second for a write by anything else (the CLI, `tk serve`, a hand edit). A write that
+fails changes no file and sends nothing; several writes close together may arrive as one
+event. Events carry no diff: on every event, on reconnect, and after any gap, re-read what is
+needed (`ticket_list`, `ticket_show`, `/api/graph`). The stream ends when the server stops or
+the store cannot be read; reconnect with `Last-Event-ID`, and a `503` means the store is still
+unreadable.

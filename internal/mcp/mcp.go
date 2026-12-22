@@ -578,7 +578,7 @@ func snapshotChangedResult(token, revision string) *mcp.CallToolResult {
 	if token == "" || token == revision {
 		return nil
 	}
-	r, _ := errResult("snapshot changed: the store was modified since %s was issued; restart from offset 0 with snapshot %s", token, revision)
+	r, _ := errResult("%sthe store was modified since %s was issued; restart from offset 0 with snapshot %s", SnapshotChangedPrefix, token, revision)
 	return r
 }
 
@@ -883,7 +883,7 @@ func registerShow(server *mcp.Server, store ticket.Store) {
 			// ticket a second time and leave the corrupt file where it is.
 			var unreadable *ticket.UnreadableTicketError
 			if errors.As(err, &unreadable) {
-				r, _ := errResult("ticket unreadable: %v", err)
+				r, _ := errResult("%s%v", UnreadablePrefix, err)
 				return r, nil, nil
 			}
 			r, _ := errResult("ticket not found: %v", err)
@@ -1338,12 +1338,13 @@ type editArgs struct {
 	How          []string `json:"how,omitempty" jsonschema:"ordered steps for a generic ticket, one non-empty line each; replaces the list, an empty array clears it"`
 	Commands     []string `json:"commands,omitempty" jsonschema:"ordered shell commands for a generic ticket, one non-empty line each, kept exactly as written; replaces the list, an empty array clears it"`
 	Machine      *string  `json:"machine,omitempty" jsonschema:"name of the machine a generic ticket's commands are for, one line, kept exactly as written; a label tk runs nothing on. Pass an empty string to clear it"`
+	Precondition string   `json:"precondition,omitempty" jsonschema:"the opaque precondition ticket_show reported for the state this edit was decided on; the edit is refused with the precondition conflict: prefix once the ticket has changed. Omit to make no claim about the state"`
 }
 
 func registerEdit(server *mcp.Server, store ticket.Store) {
 	addFlexTool(server, &mcp.Tool{
 		Name:        "ticket_edit",
-		Description: "Edit an existing ticket's fields. Closing an epic closes its children too; the response names them in `closed_children`. `unparsed_acceptance_warning` is set when the edit wrote a description or acceptance value and the stored acceptance section is not blank but no criterion parses from it — only a `- ` bullet in the first column starts a criterion, so a numbered list yields none. `shell_syntax_warning` is set under the same condition when a `verify:` line in the stored acceptance section carries shell-only syntax outside quotes, which verify passes to the program as literal arguments because it runs no shell. `two_markers_warning` is set under the same condition when a stored criterion carries both a `verify:` and a `test:` line; the `test:` line wins and the command is not run. A body field that ends in a tool-call envelope fragment is refused rather than stored. `workflow_kind` other than `coding` or `generic` is refused naming the field; `how` and `commands` each replace the whole list when passed, an empty array clears it, and an empty entry or one with a line break is refused. `machine` names the machine a generic ticket's commands are for; an empty string clears it and a line break is refused." + genericDoc + testingDoc,
+		Description: "Edit an existing ticket's fields. Closing an epic closes its children too; the response names them in `closed_children`. `unparsed_acceptance_warning` is set when the edit wrote a description or acceptance value and the stored acceptance section is not blank but no criterion parses from it — only a `- ` bullet in the first column starts a criterion, so a numbered list yields none. `shell_syntax_warning` is set under the same condition when a `verify:` line in the stored acceptance section carries shell-only syntax outside quotes, which verify passes to the program as literal arguments because it runs no shell. `two_markers_warning` is set under the same condition when a stored criterion carries both a `verify:` and a `test:` line; the `test:` line wins and the command is not run. A body field that ends in a tool-call envelope fragment is refused rather than stored. `workflow_kind` other than `coding` or `generic` is refused naming the field; `how` and `commands` each replace the whole list when passed, an empty array clears it, and an empty entry or one with a line break is refused. `machine` names the machine a generic ticket's commands are for; an empty string clears it and a line break is refused. Pass `precondition`, the token ticket_show returned, to have the edit refused with the stable prefix `precondition conflict:` and nothing written when the ticket has changed since that read; without it the edit applies to whatever the ticket holds now." + genericDoc + testingDoc,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args editArgs) (*mcp.CallToolResult, any, error) {
 		for _, f := range []struct{ name, value string }{
 			{"description", args.Description},
@@ -1359,6 +1360,12 @@ func registerEdit(server *mcp.Server, store ticket.Store) {
 		t, err := store.Get(args.ID)
 		if err != nil {
 			r, _ := errResult("ticket not found: %v", err)
+			return r, nil, nil
+		}
+		// Judged against the read the edit was decided on; a change landing
+		// after this Get is the store's version check's to refuse.
+		if args.Precondition != "" && args.Precondition != t.Precondition() {
+			r, _ := errResult("%sedit %s: %v. Re-read it and decide the edit again", PreconditionConflictPrefix, t.ID, ticket.ErrConflict)
 			return r, nil, nil
 		}
 
@@ -1469,6 +1476,12 @@ func registerEdit(server *mcp.Server, store ticket.Store) {
 		// says anything about an epic's abandon intent.
 		closed, err := ticket.SaveEdit(ticket.WithSource(store, sourceFor(req, args.Source)), t, args.Status != "")
 		if err != nil {
+			// Two edits holding the same precondition both pass the check
+			// above; the loser is refused here, and is the same refusal.
+			if args.Precondition != "" && errors.Is(err, ticket.ErrConflict) {
+				r, _ := errResult("%s%v", PreconditionConflictPrefix, err)
+				return r, nil, nil
+			}
 			r, _ := errResult("failed to update ticket: %v", err)
 			return r, nil, nil
 		}
@@ -1628,36 +1641,18 @@ func registerLink(server *mcp.Server, store ticket.Store) {
 			return r, nil, nil
 		}
 
-		// One side at a time, each under its own lock: the links are appended to
-		// what each ticket already holds, and holding both locks at once would
-		// deadlock two calls naming the same pair in opposite orders. The pair
-		// was not written atomically before this either.
-		//
-		// AddLink and RemoveLink are symmetric, but the far side each call
-		// passes is a copy that is never written — that side is written by the
-		// other call, against its own current file.
-		st := ticket.WithSource(store, sourceFor(req, args.Source))
-		t, err := ticket.Mutate(st, args.ID, func(t *ticket.Ticket) error {
-			if args.Action == "add" {
-				ticket.AddLink(t, target)
-			} else {
-				ticket.RemoveLink(t, target)
-			}
-			return nil
-		})
-		if err != nil {
-			r, _ := errResult("failed to update ticket: %v", err)
-			return r, nil, nil
-		}
-		if _, err := ticket.Mutate(st, target.ID, func(cur *ticket.Ticket) error {
+		// Both sides in one write: a refusal of either, or a file the store
+		// cannot replace, leaves both as they were.
+		t, _, err := ticket.MutatePair(ticket.WithSource(store, sourceFor(req, args.Source)), args.ID, target.ID, func(t, cur *ticket.Ticket) error {
 			if args.Action == "add" {
 				ticket.AddLink(t, cur)
 			} else {
 				ticket.RemoveLink(t, cur)
 			}
 			return nil
-		}); err != nil {
-			r, _ := errResult("failed to update target ticket: %v", err)
+		})
+		if err != nil {
+			r, _ := errResult("failed to update ticket: %v", err)
 			return r, nil, nil
 		}
 
