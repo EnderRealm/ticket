@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -564,4 +568,288 @@ func TestLockOpenRefusesASymlink(t *testing.T) {
 	if _, err := os.Lstat(target); !os.IsNotExist(err) {
 		t.Errorf("the link's target exists (%v), want the open to have created nothing", err)
 	}
+}
+
+// deadPid is the pid of a process that has exited.
+func deadPid(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run true: %v", err)
+	}
+	return cmd.Process.Pid
+}
+
+// Lock files outlive the stores they were made for. A process's first lock in
+// a locks directory sweeps the lock files nothing has touched in a day, and the
+// holder records of processes that have exited, so the directory does not grow
+// with every store ever opened.
+func TestLockFilesOfGoneStoresAreSwept(t *testing.T) {
+	cache := sandboxCache(t)
+	locks := filepath.Join(cache, "tk", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gone := filepath.Join(locks, "0123456789ab")
+	stale := []string{
+		gone + ".store.lock",
+		gone + "-gone-0001.lock",
+		gone + ".store.holder." + strconv.Itoa(deadPid(t)),
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	for _, p := range stale {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store, _ := testStore(t)
+	mustCreate(t, store, sampleTicket("live-0001"))
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var remaining []string
+		for _, p := range stale {
+			if _, err := os.Lstat(p); err == nil {
+				remaining = append(remaining, filepath.Base(p))
+			}
+		}
+		if len(remaining) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still in the locks directory 5s after a write through it: %v", remaining)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The sweep removes a lock file under its flock. A ticket lock opened before
+// the removal and granted after it is on a file no longer in the directory,
+// and a writer arriving later opens a new one: the first must notice and move
+// to the file the path names, or the two exclude nothing.
+func TestTicketLockFollowsItsFileWhenSwept(t *testing.T) {
+	store, _ := testStore(t)
+	path, err := store.lockFile("swept-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweeper, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(sweeper.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	type locked struct {
+		release func()
+		err     error
+	}
+	first := make(chan locked, 1)
+	go func() {
+		release, err := store.lockTicket("swept-0001")
+		first <- locked{release, err}
+	}()
+	waitBlockedInLockTicket(t)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	sweeper.Close()
+	got := <-first
+	if got.err != nil {
+		t.Fatalf("lockTicket: %v", got.err)
+	}
+
+	// A writer arriving now opens the file the path names; the first must
+	// hold that one.
+	later, err := openLockFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer later.Close()
+	if held, err := flockNB(later, syscall.LOCK_EX); err != nil || held {
+		got.release()
+		t.Fatalf("flock on the file the path names = %v, %v; want it held by the first writer: the first is on the removed file", held, err)
+	}
+	got.release()
+	if held, err := flockNB(later, syscall.LOCK_EX); err != nil || !held {
+		t.Fatalf("flock after the first writer released = %v, %v; want it granted", held, err)
+	}
+}
+
+// waitBlockedInLockTicket waits until a goroutine of this process is in
+// lockTicket's flock, which it reaches only after opening the lock file.
+func waitBlockedInLockTicket(t *testing.T) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		n := runtime.Stack(buf, true)
+		for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+			if strings.Contains(g, "syscall.Flock(") && strings.Contains(g, ".lockTicket(") {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no goroutine reached lockTicket's flock within 5s")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// The same for the store lock, whose descriptor a process keeps between
+// holds: once the sweep has removed the file, the cached descriptor is on a
+// file no other process will open, and taking the flock on it excludes nobody.
+func TestStoreLockFollowsItsFileWhenSwept(t *testing.T) {
+	orig := storeLockTimeout
+	storeLockTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { storeLockTimeout = orig })
+
+	_, ms := centralFixture(t, true)
+	path, err := centralForMulti(ms).lockPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := acquireStoreLock(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	_, wait := holdLockFileInAnotherProcess(t, path, time.Second)
+	defer wait()
+
+	release, err = acquireStoreLock(path, true)
+	if err == nil {
+		release()
+		t.Fatal("this process and the helper both hold the store lock: the cached descriptor is on the removed file")
+	}
+	if !errors.Is(err, ErrStoreLockTimeout) {
+		t.Fatalf("acquireStoreLock = %v, want ErrStoreLockTimeout", err)
+	}
+}
+
+// The sweep leaves a lock file some process holds, however old, and one made
+// within lockSweepAge, and a holder record of a process still running; and it
+// runs at most once per lockSweepInterval across processes.
+func TestLockSweepKeepsWhatIsInUse(t *testing.T) {
+	locks := t.TempDir()
+	old := time.Now().Add(-2 * lockSweepAge)
+	held := filepath.Join(locks, "held.store.lock")
+	recent := filepath.Join(locks, "recent.store.lock")
+	live := filepath.Join(locks, "held.store.holder."+strconv.Itoa(os.Getpid()))
+	for _, p := range []string{held, recent, live} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{held, live} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := os.Open(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+
+	sweepLocks(locks)
+	for _, p := range []string{held, recent, live} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("the sweep removed %s: %v", filepath.Base(p), err)
+		}
+	}
+
+	if !claimLockSweep(locks) {
+		t.Fatal("no sweep claimed in a directory never swept")
+	}
+	if claimLockSweep(locks) {
+		t.Error("a second sweep claimed within lockSweepInterval of the first")
+	}
+	marker := filepath.Join(locks, lockSweepMarker)
+	stale := time.Now().Add(-2 * lockSweepInterval)
+	if err := os.Chtimes(marker, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	if !claimLockSweep(locks) {
+		t.Error("no sweep claimed lockSweepInterval after the last")
+	}
+}
+
+// A process that claims the sweep and stops before finishing it, as a
+// short-lived CLI can over a directory of tens of thousands of files, holds
+// the others off only for lockSweepLease; a finished sweep holds them off for
+// lockSweepInterval. A process that keeps running sweeps again once the
+// interval has passed.
+func TestUnfinishedLockSweepHoldsOffOthersOnlyForItsLease(t *testing.T) {
+	locks := t.TempDir()
+	marker := filepath.Join(locks, lockSweepMarker)
+	setMarker := func(at time.Time) {
+		t.Helper()
+		if err := os.Chtimes(marker, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ageMarker := func(by time.Duration) {
+		t.Helper()
+		info, err := os.Lstat(marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setMarker(info.ModTime().Add(-by))
+	}
+	sweptBy := func(start func()) {
+		t.Helper()
+		stale := filepath.Join(locks, fmt.Sprintf("stale-%d.store.lock", time.Now().UnixNano()))
+		if err := os.WriteFile(stale, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-2 * lockSweepAge)
+		if err := os.Chtimes(stale, old, old); err != nil {
+			t.Fatal(err)
+		}
+		start()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			_, err := os.Lstat(stale)
+			_, running := lockSweeps.Load(locks)
+			if errors.Is(err, fs.ErrNotExist) && !running {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("sweep not finished 5s after it started: %s present = %v, running = %v", filepath.Base(stale), err == nil, running)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	if !claimLockSweep(locks) {
+		t.Fatal("no sweep claimed in a directory never swept")
+	}
+	if claimLockSweep(locks) {
+		t.Error("a second sweep claimed within the lease of an unfinished one")
+	}
+	ageMarker(lockSweepLease + time.Second)
+	if !claimLockSweep(locks) {
+		t.Fatal("a sweep claimed and never finished still holds off the next past its lease")
+	}
+
+	setMarker(time.Now().Add(-2 * lockSweepInterval))
+	sweptBy(func() { startLockSweep(locks) })
+	ageMarker(lockSweepLease + time.Second)
+	if claimLockSweep(locks) {
+		t.Error("a finished sweep held off the next only for the lease, not lockSweepInterval")
+	}
+
+	setMarker(time.Now().Add(-2 * lockSweepInterval))
+	sweptBy(func() { startLockSweep(locks) })
 }

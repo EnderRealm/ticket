@@ -5,11 +5,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 )
 
 // ErrConflict reports a write refused because the ticket's file changed between
@@ -45,17 +50,54 @@ func (s *FileStore) lockTicket(id string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("lock %s: %w", id, err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	for {
+		f, err := openLockFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("lock %s: %w", id, err)
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("lock %s: %w", id, err)
+		}
+		// The sweep may have removed the file while this call waited on it, and a
+		// writer arriving since then locks the file the path names now.
+		current, err := isCurrentLockFile(f, path)
+		if err != nil {
+			f.Close()
+			return nil, fmt.Errorf("lock %s: %w", id, err)
+		}
+		if current {
+			// Closing releases the lock: an flock belongs to the open file
+			// description, and this descriptor is the only one holding it.
+			return func() { f.Close() }, nil
+		}
 		f.Close()
-		return nil, fmt.Errorf("lock %s: %w", id, err)
 	}
-	// Closing releases the lock: an flock belongs to the open file description,
-	// and this descriptor is the only one holding it.
-	return func() { f.Close() }, nil
+}
+
+// openLockFile opens a lock file, creating it if it is not there.
+func openLockFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_CREATE|os.O_RDONLY|syscall.O_NOFOLLOW, 0o600)
+}
+
+// isCurrentLockFile reports whether f, just flocked, is still the file the
+// path names. The sweep unlinks a lock file only while holding its flock, so
+// a process granted the flock after that holds it on a file no later opener
+// will see, and has to reopen and lock again; checking after the flock is
+// granted is what makes that race safe.
+func isCurrentLockFile(f *os.File, path string) (bool, error) {
+	held, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	named, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(held, named), nil
 }
 
 // lockFile is the path of the lock file guarding one ticket, creating the
@@ -63,8 +105,10 @@ func (s *FileStore) lockTicket(id string) (func(), error) {
 //
 // The lock cannot be the ticket file itself: writeTicket replaces that file by
 // rename, so two writers would end up holding flocks on two different inodes
-// and would exclude nothing. A lock file is created once and never removed, so
-// every process opens the same inode.
+// and would exclude nothing. A lock file is removed only by the sweep, under
+// its flock, and every locker checks after taking the flock that it holds the
+// file the path still names (isCurrentLockFile), so every holder is on the
+// same inode.
 //
 // It lives outside the ticket store because `tk sync` stages tickets/ wholesale
 // (centralStorePaths in cmd/sync.go): a lock file under the store directory
@@ -95,12 +139,11 @@ func (s *FileStore) lockTicket(id string) (func(), error) {
 // ticket ID stays legible in the name so the directory can be read while
 // debugging a stuck writer.
 //
-// Residuals, bounded rather than handled. Lock files are never removed, so a
-// deleted ticket leaves one behind and every throwaway store a test builds adds
-// its own — each is an empty file in one directory. And a cleaner unlinking a
-// lock file between two processes' opens would leave them on different inodes,
-// excluding nothing; a lock is held for microseconds, and nothing sweeps a
-// cache directory on that scale.
+// A deleted ticket or a removed store leaves its lock files behind, and every
+// throwaway store a test builds adds its own; sweepLocks removes them once
+// they are a day old. A cleaner other than the sweep unlinking a lock file
+// between two processes' opens would still leave them on different inodes
+// until one of them next locks.
 func (s *FileStore) lockFile(id string) (string, error) {
 	if id == "" || id != filepath.Base(id) {
 		return "", fmt.Errorf("invalid ticket ID %q in %s: %s", id, s.Dir, bareNameHint)
@@ -146,7 +189,136 @@ func locksDir() (string, error) {
 	if !info.IsDir() || !ok || int(stat.Uid) != os.Getuid() {
 		return "", fmt.Errorf("ticket lock directory %s is not a directory owned by the current user — refusing to lock through it", locks)
 	}
+	startLockSweep(locks)
 	return locks, nil
+}
+
+const (
+	// lockSweepInterval is how often the locks directory is swept, across every
+	// process on the machine.
+	lockSweepInterval = time.Hour
+	// lockSweepAge is how old a lock file has to be before the sweep removes
+	// it. A lock file is never written, so its modification time is when it was
+	// created: the sweep removes the locks of live stores as well as gone ones,
+	// and a live store's is recreated on its next use.
+	lockSweepAge = 24 * time.Hour
+	// lockSweepLease is how long a claimed sweep that has not finished keeps
+	// other processes from sweeping. A short-lived CLI that claims the sweep
+	// can exit before it finishes, so the claim must not hold for a whole
+	// interval; only a finished sweep does.
+	lockSweepLease = 5 * time.Minute
+	// lockSweepBatch is how many directory entries the sweep reads at a time,
+	// so a sweep over a directory of tens of thousands of files removes some
+	// before a short-lived process that started it exits.
+	lockSweepBatch = 512
+	// lockSweepMarker is the file in the locks directory whose modification
+	// time is the last finished sweep's start, or a claimed sweep's start less
+	// lockSweepInterval plus lockSweepLease.
+	lockSweepMarker = ".sweep"
+)
+
+// lockSweeps holds the locks directories this process is sweeping, so it
+// never runs two sweeps of one directory at once.
+var lockSweeps sync.Map
+
+// startLockSweep sweeps the locks directory in the background whenever no
+// process has swept it for lockSweepInterval, so a long-lived process sweeps
+// again each interval; the first sweep over a directory that has accumulated
+// tens of thousands of files must not delay the call that triggers it. The
+// per-call cost while a sweep is not due is one stat of the marker.
+func startLockSweep(locks string) {
+	if _, running := lockSweeps.LoadOrStore(locks, true); running {
+		return
+	}
+	started := time.Now()
+	if !claimLockSweep(locks) {
+		lockSweeps.Delete(locks)
+		return
+	}
+	go func() {
+		defer lockSweeps.Delete(locks)
+		if sweepLocks(locks) {
+			os.Chtimes(filepath.Join(locks, lockSweepMarker), started, started)
+		}
+	}()
+}
+
+// claimLockSweep reports whether this process should sweep, setting the
+// marker first so the processes starting after it do not for lockSweepLease;
+// the sweep extends that to lockSweepInterval once it finishes. Two that check
+// at once may both sweep, which is safe.
+func claimLockSweep(locks string) bool {
+	marker := filepath.Join(locks, lockSweepMarker)
+	if info, err := os.Lstat(marker); err == nil && time.Since(info.ModTime()) < lockSweepInterval {
+		return false
+	}
+	f, err := os.OpenFile(marker, os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	leased := time.Now().Add(lockSweepLease - lockSweepInterval)
+	return os.Chtimes(marker, leased, leased) == nil
+}
+
+// sweepLocks removes the lock files older than lockSweepAge that no process
+// holds, and the store lock holder records of processes that have exited, and
+// reports whether it read the whole directory. Best effort: a file it cannot
+// judge is left for the next sweep.
+func sweepLocks(locks string) bool {
+	dir, err := os.Open(locks)
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	for {
+		entries, err := dir.ReadDir(lockSweepBatch)
+		for _, e := range entries {
+			sweepLockEntry(locks, e)
+		}
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+	}
+}
+
+// sweepLockEntry removes one entry of the locks directory if sweepLocks
+// should.
+func sweepLockEntry(locks string, e fs.DirEntry) {
+	name := e.Name()
+	path := filepath.Join(locks, name)
+	if strings.HasSuffix(name, ".lock") {
+		if info, err := e.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) >= lockSweepAge {
+			removeUnheldLockFile(path)
+		}
+		return
+	}
+	if i := strings.LastIndex(name, holderRecordInfix); i >= 0 {
+		pid, err := strconv.Atoi(strings.TrimSuffix(name[i+len(holderRecordInfix):], ".tmp"))
+		if err == nil && !processAlive(pid) {
+			os.Remove(path)
+		}
+	}
+}
+
+// removeUnheldLockFile unlinks a lock file while holding its flock, so no
+// process holds it as it goes; a process already waiting on it finds the file
+// gone once granted the flock (isCurrentLockFile) and locks the new one.
+func removeUnheldLockFile(path string) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if held, _ := flockNB(f, syscall.LOCK_EX); !held {
+		return
+	}
+	if current, _ := isCurrentLockFile(f, path); current {
+		os.Remove(path)
+	}
 }
 
 // mutateRetries bounds the fallback path's re-reads. A store outside this

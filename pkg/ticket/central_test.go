@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -14,12 +15,14 @@ import (
 
 // The helper process protocol: the test binary is re-run with the environment
 // below set, takes the store lock named by the path exclusively, reports
-// "held" on stdout, sleeps for the hold, and exits. That is another tk process
+// "held" on stdout, sleeps for the hold (lockHelperHold unless the hold
+// variable names another duration), and exits. That is another tk process
 // holding the store, which is what the cross-process cases have to wait on.
 const (
-	lockHelperEnv  = "TK_TEST_STORE_LOCK_HELPER"
-	lockHelperPath = "TK_TEST_STORE_LOCK_PATH"
-	lockHelperHold = 300 * time.Millisecond
+	lockHelperEnv     = "TK_TEST_STORE_LOCK_HELPER"
+	lockHelperPath    = "TK_TEST_STORE_LOCK_PATH"
+	lockHelperHoldEnv = "TK_TEST_STORE_LOCK_HOLD"
+	lockHelperHold    = 300 * time.Millisecond
 )
 
 func TestStoreLockHelperProcess(t *testing.T) {
@@ -31,8 +34,15 @@ func TestStoreLockHelperProcess(t *testing.T) {
 		fmt.Println("error:", err)
 		os.Exit(2)
 	}
+	hold := lockHelperHold
+	if v := os.Getenv(lockHelperHoldEnv); v != "" {
+		if hold, err = time.ParseDuration(v); err != nil {
+			fmt.Println("error:", err)
+			os.Exit(2)
+		}
+	}
 	fmt.Println("held")
-	time.Sleep(lockHelperHold)
+	time.Sleep(hold)
 	release()
 	os.Exit(0)
 }
@@ -45,8 +55,17 @@ func holdStoreLockInAnotherProcess(t *testing.T, c *central) func() {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, wait := holdLockFileInAnotherProcess(t, path, lockHelperHold)
+	return wait
+}
+
+// holdLockFileInAnotherProcess starts the helper against the store lock file
+// at path for hold and returns once it reports the lock held, with the
+// helper's pid and a wait for it to exit.
+func holdLockFileInAnotherProcess(t *testing.T, path string, hold time.Duration) (int, func()) {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestStoreLockHelperProcess$", "-test.v")
-	cmd.Env = append(os.Environ(), lockHelperEnv+"=1", lockHelperPath+"="+path)
+	cmd.Env = append(os.Environ(), lockHelperEnv+"=1", lockHelperPath+"="+path, lockHelperHoldEnv+"="+hold.String())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +84,7 @@ func holdStoreLockInAnotherProcess(t *testing.T, c *central) func() {
 			t.Fatalf("helper: %s", line)
 		}
 	}
-	return func() {
+	return cmd.Process.Pid, func() {
 		if err := cmd.Wait(); err != nil {
 			t.Errorf("helper exited: %v", err)
 		}
@@ -147,6 +166,41 @@ func TestStoreLockWaitsForAnotherProcessWithinBoundedDeadlines(t *testing.T) {
 	})
 }
 
+// A write that gives up on the store lock names the process it waited on —
+// pid, command, mode and how long it has held the lock — so a caller can tell
+// a stuck writer from ordinary contention.
+func TestStoreLockTimeoutNamesTheHolder(t *testing.T) {
+	orig := storeLockTimeout
+	storeLockTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { storeLockTimeout = orig })
+
+	_, ms := centralFixture(t, true)
+	mustCreate(t, ms, mk("warp/held-0001", StatusOpen))
+	path, err := centralForMulti(ms).lockPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, wait := holdLockFileInAnotherProcess(t, path, 1500*time.Millisecond)
+	defer wait()
+
+	_, err = Mutate(ms, "warp/held-0001", func(t *Ticket) error { t.Priority = 0; return nil })
+	if !errors.Is(err, ErrStoreLockTimeout) {
+		t.Fatalf("Mutate = %v, want ErrStoreLockTimeout", err)
+	}
+	msg := err.Error()
+	for _, want := range []string{fmt.Sprintf("pid %d ", pid), filepath.Base(os.Args[0]) + " -test.run=^TestStoreLockHelperProcess$"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("timeout error does not name the holder (%q):\n%s", want, msg)
+		}
+	}
+	if !regexp.MustCompile(`\(exclusive, for [0-9.]+m?s\)`).MatchString(msg) {
+		t.Errorf("timeout error does not say how long the holder has held the lock:\n%s", msg)
+	}
+	if !strings.Contains(msg, "nested inside a mutation callback") {
+		t.Errorf("timeout error lost its guidance:\n%s", msg)
+	}
+}
+
 func TestStoreLockFileIsNoTicketLockFile(t *testing.T) {
 	// A single store's lock hashes the directory its ticket locks hash, so the
 	// name has to be one no ticket ID produces.
@@ -215,6 +269,9 @@ func TestNestedEntryPointsInsideAMutationAreRefused(t *testing.T) {
 		}
 		if inner != nil && !strings.Contains(inner.Error(), "nested inside a mutation callback") {
 			t.Errorf("%s: the refusal should say a nested call is refused, got %v", name, inner)
+		}
+		if self := fmt.Sprintf("pid %d (this process)", os.Getpid()); inner != nil && !strings.Contains(inner.Error(), self) {
+			t.Errorf("%s: the refusal should name this process as the holder (%q), got %v", name, self, inner)
 		}
 	}
 	assertTreeUnchanged(t, before, snapshotTree(t, filepath.Join(root, "tickets")))

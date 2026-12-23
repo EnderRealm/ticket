@@ -3,25 +3,29 @@ package ticket
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/EnderRealm/ticket/v8/internal/project"
 )
 
 // ErrStoreLockTimeout is a store lock that could not be taken within
 // storeLockTimeout. Checked with errors.Is; the wrapped message names the lock
-// file, the wait, and the two things that produce it: another writer stuck
-// holding the lock, or a nested entry point — a Get of an epic, an Update, a
-// Mutate — called from inside a mutation callback, which is refused rather than
-// allowed to wait on the lock its own caller holds.
+// file, the wait, the live holders their records name (describeHolders), and
+// the two things that produce it: another writer stuck holding the lock, or a
+// nested entry point — a Get of an epic, an Update, a Mutate — called from
+// inside a mutation callback, which is refused rather than allowed to wait on
+// the lock its own caller holds.
 var ErrStoreLockTimeout = errors.New("store lock timed out")
 
 // storeLockTimeout bounds every wait for the store lock. A package variable so
@@ -40,15 +44,18 @@ const storeLockPoll = 2 * time.Millisecond
 // what let those goroutines share a shared hold and exclude one another for an
 // exclusive one, and the flock underneath is what excludes other processes.
 type storeLockState struct {
+	path    string
 	f       *os.File
 	readers int
 	writer  bool
 }
 
 // storeLocks is the process-wide registry of store locks, keyed by lock file
-// path. One descriptor per store per process, opened on first use and never
-// closed: the lock file is never removed, so every process opens the same
-// inode.
+// path. One descriptor per store per process, opened on first use and kept
+// between holds. The sweep (sweepLocks) may remove the file while no process
+// holds it, so the descriptor is checked against the path each time the flock
+// is newly taken, and reopened when the file it names is gone
+// (storeLockState.flock).
 var storeLocks = struct {
 	sync.Mutex
 	held map[string]*storeLockState
@@ -62,7 +69,7 @@ func (st *storeLockState) tryAcquire(exclusive bool) (bool, error) {
 		if st.writer || st.readers > 0 {
 			return false, nil
 		}
-		held, err := flockNB(st.f, syscall.LOCK_EX)
+		held, err := st.flock(syscall.LOCK_EX)
 		if held {
 			st.writer = true
 		}
@@ -72,13 +79,41 @@ func (st *storeLockState) tryAcquire(exclusive bool) (bool, error) {
 		return false, nil
 	}
 	if st.readers == 0 {
-		held, err := flockNB(st.f, syscall.LOCK_SH)
+		held, err := st.flock(syscall.LOCK_SH)
 		if !held {
 			return false, err
 		}
 	}
 	st.readers++
 	return true, nil
+}
+
+// flock newly takes this process's flock on the store lock: on the file the
+// path names now, reopening when the cached descriptor is on one the sweep has
+// removed, and with the holder record written beside it.
+func (st *storeLockState) flock(how int) (bool, error) {
+	for {
+		held, err := flockNB(st.f, how)
+		if !held {
+			return false, err
+		}
+		current, err := isCurrentLockFile(st.f, st.path)
+		if err != nil {
+			syscall.Flock(int(st.f.Fd()), syscall.LOCK_UN)
+			return false, err
+		}
+		if current {
+			writeHolderRecord(st.path, how == syscall.LOCK_EX)
+			return true, nil
+		}
+		syscall.Flock(int(st.f.Fd()), syscall.LOCK_UN)
+		f, err := openLockFile(st.path)
+		if err != nil {
+			return false, err
+		}
+		st.f.Close()
+		st.f = f
+	}
 }
 
 // flockNB attempts the lock without blocking and reports whether it is now
@@ -103,6 +138,7 @@ func (st *storeLockState) release(exclusive bool) {
 		st.readers--
 	}
 	if !st.writer && st.readers == 0 {
+		os.Remove(holderRecordPath(st.path, os.Getpid()))
 		syscall.Flock(int(st.f.Fd()), syscall.LOCK_UN)
 	}
 }
@@ -123,12 +159,12 @@ func acquireStoreLock(path string, exclusive bool) (func(), error) {
 		storeLocks.Lock()
 		st := storeLocks.held[path]
 		if st == nil {
-			f, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY|syscall.O_NOFOLLOW, 0o600)
+			f, err := openLockFile(path)
 			if err != nil {
 				storeLocks.Unlock()
 				return nil, fmt.Errorf("store lock %s: %w", path, err)
 			}
-			st = &storeLockState{f: f}
+			st = &storeLockState{path: path, f: f}
 			storeLocks.held[path] = st
 		}
 		ok, err := st.tryAcquire(exclusive)
@@ -144,11 +180,114 @@ func acquireStoreLock(path string, exclusive bool) (func(), error) {
 			}, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("%w: waited %v for the %s lock on %s — either another writer is stuck holding it, or this call is nested inside a mutation callback, which is refused: a callback must not read an epic or write through the store",
-				ErrStoreLockTimeout, storeLockTimeout, mode, path)
+			return nil, fmt.Errorf("%w: waited %v for the %s lock on %s; %s — either another writer is stuck holding it, or this call is nested inside a mutation callback, which is refused: a callback must not read an epic or write through the store",
+				ErrStoreLockTimeout, storeLockTimeout, mode, path, describeHolders(path))
 		}
 		time.Sleep(storeLockPoll)
 	}
+}
+
+// holderCommandMax bounds the command a holder record carries: enough of argv
+// to tell `tk serve` from `tk edit` from a test binary, not a whole
+// description passed on the command line.
+const holderCommandMax = 120
+
+// holderRecord says which process holds a store lock, since flock does not.
+// Each process that takes the flock on a store lock writes one beside it,
+// named for its pid (holderRecordPath), and removes it when it drops the
+// flock; a waiter that times out reads them to name what it waited on.
+type holderRecord struct {
+	Pid     int       `json:"pid"`
+	Command string    `json:"command"`
+	Mode    string    `json:"mode"`
+	Since   time.Time `json:"since"`
+}
+
+// holderRecordInfix joins a store lock's name to a holder's pid. The record
+// does not end in .lock, so the sweep never takes it for a lock file.
+const holderRecordInfix = ".holder."
+
+// holderRecordPath is the record process pid writes for the store lock at
+// path: <hash6>.store.holder.<pid>.
+func holderRecordPath(path string, pid int) string {
+	return strings.TrimSuffix(path, ".lock") + holderRecordInfix + strconv.Itoa(pid)
+}
+
+// writeHolderRecord records this process as a holder of the store lock at
+// path, through a temp file renamed into place so a reader never sees half a
+// record. Best effort: the record only explains a timeout, and failing a write
+// because its explanation could not be written would be the worse outcome — a
+// waiter then reports the holder as undetermined.
+func writeHolderRecord(path string, exclusive bool) {
+	mode := "shared"
+	if exclusive {
+		mode = "exclusive"
+	}
+	command := filepath.Base(os.Args[0])
+	if len(os.Args) > 1 {
+		command += " " + strings.Join(os.Args[1:], " ")
+	}
+	if len(command) > holderCommandMax {
+		n := holderCommandMax
+		for n > 0 && !utf8.RuneStart(command[n]) {
+			n--
+		}
+		command = command[:n] + "…"
+	}
+	data, err := json.Marshal(holderRecord{Pid: os.Getpid(), Command: command, Mode: mode, Since: time.Now()})
+	if err != nil {
+		return
+	}
+	record := holderRecordPath(path, os.Getpid())
+	tmp := record + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, record); err != nil {
+		os.Remove(tmp)
+	}
+}
+
+// describeHolders names the live holders of the store lock at path for a
+// timeout error, removing the records of processes that have exited — a
+// holder that crashed leaves its record but not its flock. A crashed holder's
+// pid reused by another process passes for live; the command tells them apart.
+func describeHolders(path string) string {
+	records, _ := filepath.Glob(strings.TrimSuffix(path, ".lock") + holderRecordInfix + "*")
+	var holders []string
+	for _, name := range records {
+		if strings.HasSuffix(name, ".tmp") {
+			continue
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			continue
+		}
+		var r holderRecord
+		if json.Unmarshal(data, &r) != nil || r.Pid <= 0 {
+			continue
+		}
+		if !processAlive(r.Pid) {
+			os.Remove(name)
+			continue
+		}
+		who := fmt.Sprintf("pid %d", r.Pid)
+		if r.Pid == os.Getpid() {
+			who += " (this process)"
+		}
+		holders = append(holders, fmt.Sprintf("%s %q (%s, for %v)", who, r.Command, r.Mode, time.Since(r.Since).Round(time.Millisecond)))
+	}
+	if len(holders) == 0 {
+		return "no live holder is recorded"
+	}
+	return "held by " + strings.Join(holders, "; ")
+}
+
+// processAlive reports whether pid names a running process. EPERM is a
+// process that exists under another uid.
+func processAlive(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // central is the relationship and mutation boundary over one central store —
