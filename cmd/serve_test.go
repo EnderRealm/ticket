@@ -133,7 +133,7 @@ func TestServeIsolatedStoreLeavesConfiguredStoreUntouched(t *testing.T) {
 
 // TestServeIsolatedStoreDoesNotSync holds the sandbox to being un-synced: the
 // override root is a git repo with a 100ms sync interval configured, so a
-// running syncLoop would commit it well inside the wait.
+// running sync cycle would commit it well inside the wait.
 func TestServeIsolatedStoreDoesNotSync(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
@@ -164,8 +164,8 @@ func TestServeIsolatedStoreDoesNotSync(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := startBackgroundLoops(ctx); err != nil {
-		t.Fatalf("startBackgroundLoops: %v", err)
+	if _, err := startMaintenance(ctx, "serve", syncInterval()); err != nil {
+		t.Fatalf("startMaintenance: %v", err)
 	}
 	time.Sleep(300 * time.Millisecond)
 
@@ -176,9 +176,8 @@ func TestServeIsolatedStoreDoesNotSync(t *testing.T) {
 }
 
 // The serve-hosted journal loop is the one most people run, and a fully skipped
-// project set looks exactly like a healthy one on stderr — the summary at
-// startup is the only thing that tells them apart. The context is cancelled
-// before the call so the loop logs and returns without a tick.
+// project set looks exactly like a healthy one on stderr — the summary the
+// first cycle logs is the only thing that tells them apart.
 func TestServeWatchLoopLogsJournalingSummary(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -198,9 +197,12 @@ func TestServeWatchLoopLogsJournalingSummary(t *testing.T) {
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	watchLoop(ctx, time.Second)
+	m, err := newMaintenance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.tick(context.Background())
+	m.release()
 
 	if want := "watch: projects=1 journaling=0 skipped=[inert-proj]"; !contains(logged.String(), want) {
 		t.Errorf("log missing %q:\n%s", want, logged.String())
@@ -212,7 +214,7 @@ func TestServeRelativeStoreRootRefused(t *testing.T) {
 	t.Setenv(project.StoreRootEnv, "relative/store")
 
 	// Cancellable, and cancelled when the test returns: if the guard below ever
-	// regresses, this call starts watchLoop, and a loop on an uncancellable
+	// regresses, this call starts the maintenance loop, and a loop on an uncancellable
 	// context would outlive the test's HOME and run journal cycles — auto-closing
 	// tickets — against the machine's real store.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -228,8 +230,8 @@ func TestServeRelativeStoreRootRefused(t *testing.T) {
 	if err.Error() != want.Error() {
 		t.Errorf("serveStore error = %q, want the override's own error %q", err, want)
 	}
-	if err := startBackgroundLoops(ctx); err == nil {
-		t.Error("startBackgroundLoops should refuse a relative TK_STORE_ROOT")
+	if _, err := startMaintenance(ctx, "serve", time.Second); err == nil {
+		t.Error("startMaintenance should refuse a relative TK_STORE_ROOT")
 	}
 }
 

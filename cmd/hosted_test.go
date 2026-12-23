@@ -118,7 +118,7 @@ func newHostedFixture(t *testing.T) *hostedFixture {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	live := ticket.NewLive(ticket.NewMultiStore(filepath.Join(f.root, "tickets")))
-	go func() { done <- server.Serve(ctx, live, f.root, cl, ln) }()
+	go func() { done <- server.Serve(ctx, live, f.root, cl, ln, nil) }()
 	t.Cleanup(func() {
 		cancel()
 		<-done

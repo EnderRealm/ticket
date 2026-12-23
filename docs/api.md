@@ -127,7 +127,7 @@ An empty result with `complete: false` is not known to be empty.
 
 ### `GET /api/status`
 
-The current revision and who is asking.
+The current revision, who is asking, and the machine's sync and journal loops.
 
 ```json
 {
@@ -136,9 +136,49 @@ The current revision and who is asking.
   "namespaces": ["_root", "loom", "warp"],
   "diagnostics": ["\"loom/broken-9999.md\" (unreadable): parsing frontmatter: yaml: line 2: mapping values are not allowed in this context"],
   "caller": "steve",
-  "owner": true
+  "owner": true,
+  "maintenance": {
+    "owner": true,
+    "holder_pid": 4120,
+    "cycles": 812,
+    "sync": {
+      "last_attempt": "2026-12-22T18:04:05Z",
+      "last_error": "git push failed after rebase (! [remote rejected] master -> master (pre-receive hook declined))",
+      "last_success": "2026-12-22T18:03:55Z"
+    },
+    "journal": {
+      "last_cycle": "2026-12-22T18:04:06Z",
+      "projects": {"warp": {"appended": 1, "closed": 1}}
+    }
+  }
 }
 ```
+
+`maintenance` is absent under `TK_STORE_ROOT`, where the server runs neither loop. Otherwise
+the server ticks on the sync interval for as long as it runs, whether or not any client is
+connected, and runs a Git sync cycle of the central store and a journal cycle only while it
+holds the machine's maintenance lock (`~/.ticket/state/maintenance.lock`), which one `tk
+server`, non-hosted `tk serve` or `tk watch run` holds at a time; the others take it over
+when the holder exits.
+
+- `owner` says whether this server holds it, and `holder_pid` names the process that does.
+  `cycles` counts the cycles this server ran; it stays `0` while another process holds the lock.
+  `sync` is the holder's: it records it in `~/.ticket/state/maintenance-sync.json` after each
+  cycle, a server that does not hold the lock reports it from there, and a new holder, after a
+  restart or a takeover, carries it on.
+- `sync`: `last_attempt` is the last cycle, `last_error` its warning (absent when it was
+  clean), and `last_success` the last clean cycle, kept across failures. A cycle pushes
+  whenever the branch carries ticket commits its upstream lacks, so commits a failed push left
+  behind go out on the next cycle without a new edit, unless the branch also carries commits
+  outside the store (an enclosing repo owner's), when it pushes nothing and reports the sync
+  as pending; with a remote but no upstream, each cycle
+  reports those commits as an error until one is set. Absent times mean no cycle has run, or the store is
+  not in a git repository.
+- `journal`: `last_cycle` and, per project with `auto_link` or `auto_close`, the commits
+  `appended`, the tickets `closed` (landed), `warnings` and `error`; `error` beside
+  `last_cycle` means the config could not be read. In a checkout with a remote a cycle fetches
+  and walks the checked-out branch's upstream, so a commit lands once it is pushed, from any
+  machine, and never while it is only local.
 
 ### `GET /api/graph`
 

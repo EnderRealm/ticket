@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -422,12 +423,12 @@ func TestProjectRenamePickedUpOnASecondMachine(t *testing.T) {
 	if _, errOut, err := runRename(t, "NextBoard", "nextboard"); err != nil {
 		t.Fatalf("rename on A: %v\n%s", err, errOut)
 	}
-	if warning := syncCentralStore(rootA); warning != "" {
+	if warning := syncCentralStore(context.Background(), rootA); warning != "" {
 		t.Fatalf("sync on A: %s", warning)
 	}
 
 	t.Setenv("HOME", homeB)
-	if warning := syncCentralStore(rootB); warning != "" {
+	if warning := syncCentralStore(context.Background(), rootB); warning != "" {
 		t.Fatalf("sync on B: %s", warning)
 	}
 	before := readFile(t, filepath.Join(rootB, "tickets", "ingress", "in-x.md"))

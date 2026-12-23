@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -39,9 +40,15 @@ var serverCmd = &cobra.Command{
 		"opened it, source and repo are refused as on /api, and ticket_verify and its\n" +
 		"status and cancel are not offered: tk serve in hosted mode runs them where the\n" +
 		"code is. docs/api.md has the contract.\n\n" +
-		"Store resolution is serve's, TK_STORE_ROOT included. It runs no sync and no\n" +
-		"journal watch. Start, stop, every graph rebuild and every request's caller are\n" +
-		"logged to stderr; tokens never are.",
+		"Store resolution is serve's, TK_STORE_ROOT included. For as long as it runs,\n" +
+		"connected clients or none, it syncs the central store with its git remote and\n" +
+		"runs the journal watch on the sync interval, while it holds the machine's\n" +
+		"maintenance lock: one tk server, tk serve or tk watch run holds it at a time,\n" +
+		"and the others take it over when the holder exits. GET /api/status reports it\n" +
+		"as maintenance: whether this process holds it (and the holder's pid), the last\n" +
+		"sync attempt, error and success, and the last journal cycle per project. Under\n" +
+		"TK_STORE_ROOT it runs neither and says so on stderr. Start, stop, every graph\n" +
+		"rebuild and every request's caller are logged to stderr; tokens never are.",
 	Example: `  printf %s "$TOKEN" | shasum -a 256    # the token_sha256 for the clients file
   tk server --listen 127.0.0.1:7600 --clients ~/.ticket/server-clients.yaml
   printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- 127.0.0.1:7600/api/status | jq .snapshot
@@ -66,7 +73,7 @@ var serverCmd = &cobra.Command{
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return server.Serve(ctx, ticket.NewLive(store), root, clients, ln)
+		return runServer(ctx, store, root, clients, ln)
 	},
 }
 
@@ -76,4 +83,25 @@ func init() {
 	serverCmd.MarkFlagRequired("listen")
 	serverCmd.MarkFlagRequired("clients")
 	rootCmd.AddCommand(serverCmd)
+}
+
+// runServer serves ln until ctx is done, running the machine's maintenance
+// loop beside it for the server's lifetime rather than any client's, and
+// returns once both have stopped, or maintenanceStopTimeout after the server
+// has, so the lock is free for another process.
+func runServer(ctx context.Context, store *ticket.MultiStore, root string, clients *server.Clients, ln net.Listener) error {
+	m, err := startMaintenance(ctx, "server", syncInterval())
+	if err != nil {
+		ln.Close()
+		return err
+	}
+	var status func() server.MaintenanceStatus
+	if m != nil {
+		status = m.Status
+	}
+	err = server.Serve(ctx, ticket.NewLive(store), root, clients, ln, status)
+	if m != nil {
+		m.stop()
+	}
+	return err
 }

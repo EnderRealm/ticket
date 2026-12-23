@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -11,11 +10,9 @@ import (
 	"path/filepath"
 	"slices"
 	"syscall"
-	"time"
 
 	"github.com/EnderRealm/ticket/v8/internal/mcp"
 	"github.com/EnderRealm/ticket/v8/internal/project"
-	"github.com/EnderRealm/ticket/v8/pkg/journal"
 	"github.com/EnderRealm/ticket/v8/pkg/ticket"
 	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
@@ -24,7 +21,10 @@ import (
 var serveCmd = &cobra.Command{
 	Use:   "serve",
 	Short: "Start MCP server on stdio",
-	Long: "Start MCP server on stdio. Serves all projects from the central ticket store.\n\n" +
+	Long: "Start MCP server on stdio. Serves all projects from the central ticket store.\n" +
+		"It syncs the store and runs the journal watch while it holds the machine's\n" +
+		"maintenance lock, which one tk server, tk serve or tk watch run holds at a time;\n" +
+		"the others take it over when its holder exits.\n\n" +
 		"Set TK_STORE_ROOT to an absolute path to serve a throwaway store instead: tk\n" +
 		"resolves every store and config path under that root, needs no ~/.ticket/config.yaml,\n" +
 		"and runs no sync or journal watch (tk sync, tk watch and tk recompute refuse to run at\n" +
@@ -55,8 +55,12 @@ var serveCmd = &cobra.Command{
 			return serveHosted(ctx)
 		}
 
-		if err := startBackgroundLoops(ctx); err != nil {
+		m, err := startMaintenance(ctx, "serve", syncInterval())
+		if err != nil {
 			return err
+		}
+		if m != nil {
+			defer m.stop()
 		}
 
 		store, centralRoot, err := serveStore()
@@ -133,92 +137,4 @@ func serveStore() (*ticket.MultiStore, string, error) {
 		return nil, "", fmt.Errorf("serve requires a configured central store: %w", err)
 	}
 	return ticket.NewMultiStore(filepath.Join(root, "tickets")), root, nil
-}
-
-// startBackgroundLoops starts the store sync and commit-journal watch
-// goroutines. Both write to the store — sync commits and pushes the tree, watch
-// auto-closes tickets — so neither runs under TK_STORE_ROOT, where the store is
-// a sandbox nobody wants published. syncLoop happens not to start against a
-// throwaway root today only because findGitRoot fails outside a git tree; a temp
-// dir created inside one would find a root and sync it.
-func startBackgroundLoops(ctx context.Context) error {
-	_, isolated, err := project.StoreRootOverride()
-	if err != nil {
-		return err
-	}
-	if isolated {
-		// Otherwise an isolated serve is indistinguishable on stderr from one
-		// that is syncing and journalling the real store.
-		log.Printf("serve: %s set — sync and journal watch disabled", project.StoreRootEnv)
-		return nil
-	}
-
-	if cfg, err := project.Load(); err == nil {
-		migrateJournalDefaults(&cfg)
-	} else {
-		log.Printf("watch: load config: %v", err)
-	}
-
-	if storeRoot, err := project.CentralStoreRoot(); err == nil {
-		// findGitRoot is only the gate — whether the store sits in a git repo at
-		// all. syncLoop operates on the store root itself; see syncCentralStore.
-		if _, err := findGitRoot(storeRoot); err == nil {
-			go syncLoop(ctx, storeRoot, syncInterval())
-		}
-	}
-	go watchLoop(ctx, syncInterval())
-	return nil
-}
-
-// watchLoop runs journal watch cycles on a ticker until ctx is cancelled.
-func watchLoop(ctx context.Context, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	// Same summary `tk watch run` logs: a serve-hosted watcher that journals
-	// nothing is otherwise indistinguishable on stderr from one that journals
-	// everything.
-	summary := ""
-	if cfg, err := project.Load(); err == nil {
-		summary = journalingSummary(cfg)
-		log.Printf("watch: %s", summary)
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			cfg, err := project.Load()
-			if err != nil {
-				log.Printf("watch: load config: %v", err)
-				continue
-			}
-			if reloaded := journalingSummary(cfg); reloaded != summary {
-				log.Printf("watch: config changed: %s", reloaded)
-				summary = reloaded
-			}
-			for name, entry := range cfg.Projects {
-				if !entry.AutoLink && !entry.AutoClose {
-					continue
-				}
-				store, err := watchStoreFor(cfg, name)
-				if err != nil {
-					log.Printf("watch: %q: resolve store: %v", name, err)
-					continue
-				}
-				result, err := journal.RunWatchCycle(name, entry, store)
-				for _, w := range result.Warnings {
-					log.Printf("watch: %q: %s", name, w)
-				}
-				if err != nil {
-					log.Printf("watch: %q: %v", name, err)
-					continue
-				}
-				if result.Appended > 0 || result.Closed > 0 {
-					log.Printf("watch: %q: appended %d, closed %d", name, result.Appended, result.Closed)
-				}
-			}
-		}
-	}
 }

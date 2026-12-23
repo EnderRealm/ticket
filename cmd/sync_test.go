@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -113,7 +114,7 @@ func TestSyncCommit(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "tickets", "proj"), 0o755)
 	os.WriteFile(filepath.Join(dir, "tickets", "proj", "test-ticket.md"), []byte("---\ntitle: Test\n---\n"), 0o644)
 
-	warning := syncCentralStore(dir)
+	warning := syncCentralStore(context.Background(), dir)
 	if warning != "" {
 		t.Fatalf("syncCentralStore returned warning: %s", warning)
 	}
@@ -134,7 +135,7 @@ func TestSyncNoOp(t *testing.T) {
 	// Count commits before
 	before, _ := execCommand("git", "-C", dir, "rev-list", "--count", "HEAD")
 
-	warning := syncCentralStore(dir)
+	warning := syncCentralStore(context.Background(), dir)
 	if warning != "" {
 		t.Fatalf("syncCentralStore returned warning: %s", warning)
 	}
@@ -159,7 +160,7 @@ func TestSyncPush(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "tickets"), 0o755)
 	os.WriteFile(filepath.Join(dir, "tickets", "pushed-ticket.md"), []byte("---\ntitle: Pushed\n---\n"), 0o644)
 
-	warning := syncCentralStore(dir)
+	warning := syncCentralStore(context.Background(), dir)
 	if warning != "" {
 		t.Fatalf("syncCentralStore returned warning: %s", warning)
 	}
@@ -195,7 +196,7 @@ func TestSyncPushConflict(t *testing.T) {
 	os.MkdirAll(filepath.Join(repoA, "tickets"), 0o755)
 	os.WriteFile(filepath.Join(repoA, "tickets", "local-ticket.md"), []byte("from A"), 0o644)
 
-	warning := syncCentralStore(repoA)
+	warning := syncCentralStore(context.Background(), repoA)
 	// Should succeed after rebase (no actual conflict in file content)
 	if warning != "" {
 		t.Logf("warning (may be expected): %s", warning)
@@ -236,7 +237,7 @@ func TestSyncParentRepo(t *testing.T) {
 	// The store root here is the repo root, so syncing it is the same directory
 	// findGitRoot resolved above; syncCentralStore now takes the store root, not
 	// that resolved toplevel.
-	warning := syncCentralStore(parent)
+	warning := syncCentralStore(context.Background(), parent)
 	if warning != "" {
 		t.Fatalf("syncCentralStore returned warning: %s", warning)
 	}
@@ -280,7 +281,7 @@ func TestSyncNestedStoreCommitsAndPushesOnlyStorePaths(t *testing.T) {
 	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "nested.md"), []byte("---\ntitle: Nested\n---\n"), 0o644)
 	os.WriteFile(filepath.Join(storeRoot, "config.yaml"), []byte("projects: {}\n"), 0o644)
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 	if warning != "" {
 		t.Fatalf("syncCentralStore returned warning: %s", warning)
 	}
@@ -394,7 +395,7 @@ func TestSyncNestedStoreRefusesRebaseWhenPushWouldBeRejected(t *testing.T) {
 	branch, _ := execCommand("git", "-C", parent, "rev-parse", "--abbrev-ref", "HEAD")
 	head, _ := execCommand("git", "-C", parent, "rev-parse", "HEAD")
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 	if !contains(warning, "sync blocked") || !contains(warning, "refusing to rebase") {
 		t.Fatalf("expected the nested-store rebase refusal, got %q", warning)
 	}
@@ -420,7 +421,7 @@ func TestSyncNestedStoreGatesPreflightPull(t *testing.T) {
 	branch, _ := execCommand("git", "-C", parent, "rev-parse", "--abbrev-ref", "HEAD")
 	head, _ := execCommand("git", "-C", parent, "rev-parse", "HEAD")
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 	if !contains(warning, "sync blocked") || !contains(warning, "refusing to rebase") {
 		t.Fatalf("expected the nested-store rebase refusal, got %q", warning)
 	}
@@ -435,7 +436,7 @@ func TestSyncNestedStoreGatesPreflightPull(t *testing.T) {
 	if syncBlockResolved(storeRoot) {
 		t.Error("blocked marker reported resolved while the repo is still behind")
 	}
-	if warning := syncCentralStore(storeRoot); !contains(warning, "refusing to rebase") {
+	if warning := syncCentralStore(context.Background(), storeRoot); !contains(warning, "refusing to rebase") {
 		t.Errorf("second cycle = %q, want the refusal again", warning)
 	}
 
@@ -454,7 +455,7 @@ func TestSyncNestedStoreGatesPreflightPull(t *testing.T) {
 	if !syncBlockResolved(storeRoot) {
 		t.Error("an unrelated blocked marker was held by the nested-store gate")
 	}
-	if warning := syncCentralStore(storeRoot); !contains(warning, "refusing to rebase") {
+	if warning := syncCentralStore(context.Background(), storeRoot); !contains(warning, "refusing to rebase") {
 		t.Errorf("third cycle = %q, want the stale marker replaced by the current reason", warning)
 	}
 	if blocked := readSyncBlocked(storeRoot); !contains(blocked, "refusing to rebase") {
@@ -504,7 +505,7 @@ func TestFetchBehindSanitizesFetchFailure(t *testing.T) {
 		t.Fatalf("rename bare remote: %v", err)
 	}
 
-	_, msg := fetchBehind(dir)
+	_, msg := fetchBehind(context.Background(), dir, "")
 	if !contains(msg, "git fetch failed") {
 		t.Fatalf("expected the fetch failure, got %q", msg)
 	}
@@ -520,18 +521,21 @@ func TestPullRebaseAutostashSanitizesPullFailure(t *testing.T) {
 	bare := t.TempDir()
 	runGit(t, bare, "init", "--bare")
 
-	// The store is its own toplevel, so the gate lets the pull run; the remote
-	// is then taken away under it, and git fails with the multi-line transport
-	// output that lands in the marker `tk status` prints back on every run.
+	// The store is its own toplevel, so the gate lets the rebase run; the
+	// upstream it fetched conflicts with a local commit, and git fails with the
+	// multi-line output that lands in the marker `tk status` prints back on
+	// every run.
 	dir := setupGitRepo(t)
 	runGit(t, dir, "remote", "add", "origin", bare)
 	runGit(t, dir, "push", "-u", "origin", "HEAD")
-	if err := os.Rename(bare, bare+".gone"); err != nil {
-		t.Fatalf("rename bare remote: %v", err)
-	}
+	pushFromOtherClone(t, bare, "notes.md", "from other\n")
+	os.WriteFile(filepath.Join(dir, "notes.md"), []byte("from here\n"), 0o644)
+	runGit(t, dir, "add", "notes.md")
+	runGit(t, dir, "commit", "-m", "local")
+	runGit(t, dir, "fetch")
 
 	msg := pullRebaseAutostash(dir, "")
-	if !contains(msg, "sync blocked") || !contains(msg, "pull --rebase --autostash failed") {
+	if !contains(msg, "sync blocked") || !contains(msg, "rebase --autostash failed") {
 		t.Fatalf("expected the pull failure, got %q", msg)
 	}
 	if strings.ContainsAny(msg, "\n\r") {
@@ -542,31 +546,43 @@ func TestPullRebaseAutostashSanitizesPullFailure(t *testing.T) {
 	}
 }
 
-func TestSyncNestedStoreRefusalWithoutUpstreamCarriesPushError(t *testing.T) {
-	parent, storeRoot, _ := nestedStore(t)
-
-	// A remote but no upstream branch: the pre-flight pull skips, the push runs
-	// and fails for a reason no rebase can fix, and the retry reaches the gate
-	// anyway. The refusal stands — tk does not rebase a repo it does not own
-	// whatever the push said — but there is no divergence to reconcile.
+// A branch with no upstream has no branch to push to by name, and a bare push
+// follows push.default: under matching it would publish every branch the
+// remote also has, another branch's work in progress among them. The ticket
+// edit is committed and the cycle pushes nothing, reporting the missing
+// upstream, with no marker and no rebase of the enclosing repo.
+func TestSyncWithoutUpstreamPushesNothing(t *testing.T) {
+	parent, storeRoot, bare := nestedStore(t)
+	runGit(t, parent, "config", "push.default", "matching")
+	runGit(t, parent, "push", "-q", "origin", "HEAD:refs/heads/other")
+	other := filepath.Join(t.TempDir(), "other")
+	runGit(t, parent, "worktree", "add", "-q", "-b", "other", other, "origin/other")
+	os.WriteFile(filepath.Join(other, "wip.txt"), []byte("work in progress\n"), 0o644)
+	runGit(t, other, "add", "--", "wip.txt")
+	runGit(t, other, "commit", "-q", "-m", "work in progress")
 	runGit(t, parent, "branch", "--unset-upstream")
 	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "nested.md"), []byte("---\ntitle: Nested\n---\n"), 0o644)
 
 	branch, _ := execCommand("git", "-C", parent, "rev-parse", "--abbrev-ref", "HEAD")
 	head, _ := execCommand("git", "-C", parent, "rev-parse", "HEAD")
+	remoteBranch, _ := execCommand("git", "-C", bare, "rev-parse", "refs/heads/"+trimNL(branch))
+	remoteOther, _ := execCommand("git", "-C", bare, "rev-parse", "refs/heads/other")
 
-	warning := syncCentralStore(storeRoot)
-	if !contains(warning, "refusing to rebase") {
-		t.Fatalf("expected the nested-store rebase refusal, got %q", warning)
+	warning := syncCentralStore(context.Background(), storeRoot)
+	if !contains(warning, "1 ticket commit(s) unpushed") || !contains(warning, "has no upstream; set one with git push -u") {
+		t.Errorf("warning = %q, want the unpushed ticket commit and the missing upstream reported", warning)
 	}
-	if contains(warning, "reconcile the divergence") {
-		t.Errorf("warning sends the user to reconcile a divergence that does not exist: %q", warning)
+	if contains(warning, "refusing to rebase") {
+		t.Errorf("warning = %q, want no rebase attempted", warning)
 	}
-	if !contains(warning, "no upstream") {
-		t.Errorf("warning does not carry why the push actually failed: %q", warning)
+	if blocked := readSyncBlocked(storeRoot); blocked != "" {
+		t.Errorf("marker = %q, want none for a push that never ran", blocked)
 	}
-	if blocked := readSyncBlocked(storeRoot); blocked != warning {
-		t.Errorf("marker = %q, want the same account as the warning %q", blocked, warning)
+	if now, _ := execCommand("git", "-C", bare, "rev-parse", "refs/heads/"+trimNL(branch)); now != remoteBranch {
+		t.Errorf("sync pushed the branch with no upstream: the remote's %s moved from %s to %s", trimNL(branch), trimNL(remoteBranch), trimNL(now))
+	}
+	if now, _ := execCommand("git", "-C", bare, "rev-parse", "refs/heads/other"); now != remoteOther {
+		t.Errorf("sync pushed another branch: the remote's other moved from %s to %s", trimNL(remoteOther), trimNL(now))
 	}
 
 	// The store's own commit is the only thing added to the enclosing branch,
@@ -611,7 +627,7 @@ func TestSyncLogsAutostashPopConflictOutsideStore(t *testing.T) {
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 
 	if unmerged, _ := execCommand("git", "-C", storeRoot, "ls-files", "-u"); !contains(unmerged, "notes.md") {
 		t.Fatalf("expected the autostash pop to have conflicted, ls-files -u = %q", unmerged)
@@ -657,12 +673,12 @@ func TestPullRebaseAutostashFailureLogsUnmergedPathOutsideStore(t *testing.T) {
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 
-	if !contains(warning, "pull --rebase --autostash failed") {
+	if !contains(warning, "rebase --autostash failed") {
 		t.Fatalf("expected the pull failure, got %q", warning)
 	}
-	if blocked := readSyncBlocked(storeRoot); !contains(blocked, "pull --rebase --autostash failed") {
+	if blocked := readSyncBlocked(storeRoot); !contains(blocked, "rebase --autostash failed") {
 		t.Errorf("marker = %q, want the pull failure", blocked)
 	}
 	if unmerged, _ := execCommand("git", "-C", storeRoot, "ls-files", "-u"); !contains(unmerged, "notes.md") {
@@ -807,7 +823,7 @@ func TestSyncNestedStoreDetectsConflictMarkers(t *testing.T) {
 
 	before, _ := execCommand("git", "-C", parent, "rev-list", "--count", "HEAD")
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 	if !contains(warning, "sync blocked") || !contains(warning, "conflict marker") {
 		t.Fatalf("expected conflict-marker block, got %q", warning)
 	}
@@ -846,7 +862,7 @@ func TestSyncNestedStoreRespectsRebaseInProgress(t *testing.T) {
 
 	before, _ := execCommand("git", "-C", parent, "rev-list", "--count", "HEAD")
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 	if !contains(warning, "sync blocked") {
 		t.Fatalf("expected sync to stay blocked mid-rebase, got %q", warning)
 	}
@@ -888,7 +904,7 @@ func TestSyncRefusesWhileEnclosingRepoMidRebase(t *testing.T) {
 
 	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "nested.md"), []byte("---\ntitle: Nested\n---\n"), 0o644)
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 	if !contains(warning, "sync blocked") || !contains(warning, "a rebase is in progress") {
 		t.Fatalf("expected a rebase block, got %q", warning)
 	}
@@ -930,7 +946,7 @@ func TestSyncRefusesWhileEnclosingRepoMidMerge(t *testing.T) {
 	// check does not see it; without the pre-flight guard sync reached the
 	// commit and got git's raw "cannot do a partial commit during a merge"
 	// every cycle, with no marker.
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 	if !contains(warning, "sync blocked") || !contains(warning, "a merge is in progress") {
 		t.Fatalf("expected a merge block, got %q", warning)
 	}
@@ -961,7 +977,7 @@ func TestSyncRefusesWhileEnclosingRepoMidRevert(t *testing.T) {
 	// directories — and the conflict is outside centralStorePaths, so the scoped
 	// unmerged-paths check cannot see it either. Only the pre-flight guard stops
 	// sync committing onto the mid-revert index.
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 	if !contains(warning, "sync blocked") || !contains(warning, "a revert is in progress") {
 		t.Fatalf("expected a revert block, got %q", warning)
 	}
@@ -1002,7 +1018,7 @@ func TestSyncBlocksWhenConflictMarkerScanCannotRun(t *testing.T) {
 
 	before, _ := execCommand("git", "-C", dir, "rev-list", "--count", "HEAD")
 
-	warning := syncCentralStore(dir)
+	warning := syncCentralStore(context.Background(), dir)
 	if !contains(warning, "sync blocked") || !contains(warning, "cannot list") {
 		t.Fatalf("expected the unrunnable scan to block, got %q", warning)
 	}
@@ -1027,7 +1043,7 @@ func TestSyncSanitizesTicketFilenameInWarning(t *testing.T) {
 	corrupt := []byte("---\ntitle: Forged\n---\n<<<<<<< Updated upstream\nours\n=======\ntheirs\n>>>>>>> Stashed changes\n")
 	os.WriteFile(filepath.Join(dir, "tickets", "proj", name), corrupt, 0o644)
 
-	warning := syncCentralStore(dir)
+	warning := syncCentralStore(context.Background(), dir)
 	if !contains(warning, "sync blocked") || !contains(warning, "conflict marker") {
 		t.Fatalf("expected conflict-marker block, got %q", warning)
 	}
@@ -1078,7 +1094,7 @@ func TestSyncDetectsConflictMarkersInNonASCIIFilename(t *testing.T) {
 
 	before, _ := execCommand("git", "-C", dir, "rev-list", "--count", "HEAD")
 
-	warning := syncCentralStore(dir)
+	warning := syncCentralStore(context.Background(), dir)
 	if !contains(warning, "sync blocked") || !contains(warning, "conflict marker") {
 		t.Fatalf("expected conflict-marker block, got %q", warning)
 	}
@@ -1100,7 +1116,7 @@ func TestSyncWarnsWhenStoreIsGitignored(t *testing.T) {
 	os.WriteFile(filepath.Join(parent, ".gitignore"), []byte("store/\n"), 0o644)
 	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "nested.md"), []byte("---\ntitle: Nested\n---\n"), 0o644)
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 	if !contains(warning, "git add tickets/ failed") {
 		t.Fatalf("expected the add failure to surface, got %q", warning)
 	}
@@ -1146,7 +1162,7 @@ func TestSyncAutoPull(t *testing.T) {
 	exec.Command("git", "-C", repoB, "push").Run()
 
 	// Sync from A with no local changes — should pull B's commit
-	warning := syncCentralStore(repoA)
+	warning := syncCentralStore(context.Background(), repoA)
 	if warning != "" {
 		t.Fatalf("syncCentralStore returned warning: %s", warning)
 	}
@@ -1198,7 +1214,7 @@ func TestSyncFetchesOutsideTheStoreLockAndAppliesTheTreeUnderIt(t *testing.T) {
 	<-held
 
 	result := make(chan string, 1)
-	go func() { result <- syncCentralStore(storeRoot) }()
+	go func() { result <- syncCentralStore(context.Background(), storeRoot) }()
 
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -1264,7 +1280,7 @@ func TestSyncSkipsTheCycleWhenTheStoreLockIsUnusable(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "tickets", "proj", "local.md"), ticketFile("local", "Local", ""), 0o644)
 	before, _ := execCommand("git", "-C", dir, "rev-list", "--count", "HEAD")
 
-	warning := syncCentralStore(dir)
+	warning := syncCentralStore(context.Background(), dir)
 	if !contains(warning, "sync skipped: store lock:") {
 		t.Fatalf("expected the skipped cycle, got %q", warning)
 	}
@@ -1285,7 +1301,7 @@ func TestSyncReportsInvalidGraphStateAMergeBroughtIn(t *testing.T) {
 	pushFromOtherClone(t, bare, "tickets/proj/orphan.md", string(ticketFile("orphan", "Orphan", "nope-1234")))
 	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "local.md"), ticketFile("local", "Local", ""), 0o644)
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 	if !contains(warning, "sync: merged store has 0 diagnostic(s) and 1 invalid relationship(s)") {
 		t.Fatalf("expected the merged-store report, got %q", warning)
 	}
@@ -1302,7 +1318,7 @@ func TestSyncReportsInvalidGraphStateAMergeBroughtIn(t *testing.T) {
 		t.Errorf("orphan.md not merged: %v", err)
 	}
 
-	if again := syncCentralStore(storeRoot); again != "" {
+	if again := syncCentralStore(context.Background(), storeRoot); again != "" {
 		t.Errorf("second cycle = %q, want the report not repeated over an unchanged tree", again)
 	}
 }
@@ -1316,7 +1332,7 @@ func TestSyncReportsMergedStoreStateBesideABlockedCommit(t *testing.T) {
 	conflicted := string(ticketFile("local", "Local", "")) + "\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> theirs\n"
 	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "local.md"), []byte(conflicted), 0o644)
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 	if !contains(warning, "sync blocked") || !contains(warning, "conflict marker") {
 		t.Fatalf("expected the blocked commit, got %q", warning)
 	}
@@ -1344,7 +1360,7 @@ func TestSyncRefusesConflictMarkers(t *testing.T) {
 
 	before, _ := execCommand("git", "-C", dir, "rev-list", "--count", "HEAD")
 
-	warning := syncCentralStore(dir)
+	warning := syncCentralStore(context.Background(), dir)
 	if !contains(warning, "sync blocked") || !contains(warning, "conflict marker") {
 		t.Fatalf("expected conflict-marker block, got %q", warning)
 	}
@@ -1391,7 +1407,7 @@ func TestSyncRefusesUnmergedPaths(t *testing.T) {
 
 	before, _ := execCommand("git", "-C", dir, "rev-list", "--count", "HEAD")
 
-	warning := syncCentralStore(dir)
+	warning := syncCentralStore(context.Background(), dir)
 	if !contains(warning, "sync blocked") || !contains(warning, "unmerged") {
 		t.Fatalf("expected unmerged-paths block, got %q", warning)
 	}
@@ -1417,7 +1433,7 @@ func TestSyncBlocked(t *testing.T) {
 	os.MkdirAll(rebaseDir, 0o755)
 
 	// Sync should skip and return the blocked message
-	warning := syncCentralStore(dir)
+	warning := syncCentralStore(context.Background(), dir)
 	if !contains(warning, "sync blocked") {
 		t.Errorf("expected blocked warning, got %q", warning)
 	}
@@ -1428,7 +1444,7 @@ func TestSyncBlocked(t *testing.T) {
 
 	os.MkdirAll(filepath.Join(dir, "tickets"), 0o755)
 	os.WriteFile(filepath.Join(dir, "tickets", "unblocked.md"), []byte("---\ntitle: Unblocked\n---\n"), 0o644)
-	warning = syncCentralStore(dir)
+	warning = syncCentralStore(context.Background(), dir)
 	if warning != "" {
 		t.Fatalf("sync after resolution returned warning: %s", warning)
 	}
@@ -1436,6 +1452,243 @@ func TestSyncBlocked(t *testing.T) {
 	// Verify the blocked marker was cleared
 	if blocked := readSyncBlocked(dir); blocked != "" {
 		t.Errorf("sync-blocked marker should be cleared, got %q", blocked)
+	}
+}
+
+// A store whose branch has a remote but no upstream cannot push its ticket
+// commits, and says so on every cycle — the one that committed and every idle
+// one after it — rather than reporting a clean sync once the commit is made,
+// so the last success stays where it was.
+func TestSyncWithoutUpstreamKeepsReportingFailure(t *testing.T) {
+	storeRoot, bare := syncedStore(t)
+	maintainedStudio(t, storeRoot, checkout(t, "proj"), "1h")
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	m, err := newMaintenance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.release)
+	m.tick(context.Background())
+	succeeded := m.Status().Sync.LastSuccess
+	if st := m.Status().Sync; st.LastError != "" || succeeded == nil {
+		t.Fatalf("sync before the upstream went = %+v, want a clean cycle", st)
+	}
+	remoteHead, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD")
+
+	runGit(t, storeRoot, "branch", "--unset-upstream")
+	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "edit.md"), ticketFile("edit", "Edit", ""), 0o644)
+	for cycle := 1; cycle <= 2; cycle++ {
+		m.tick(context.Background())
+		st := m.Status().Sync
+		if !contains(st.LastError, "upstream") {
+			t.Errorf("cycle %d: last_error = %q, want the missing upstream reported", cycle, st.LastError)
+		}
+		if st.LastSuccess == nil || !st.LastSuccess.Equal(*succeeded) {
+			t.Errorf("cycle %d: last_success = %v, want it kept at %s", cycle, st.LastSuccess, succeeded)
+		}
+	}
+	if head, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD"); head != remoteHead {
+		t.Errorf("the remote moved from %s to %s with no upstream to push to", trimNL(remoteHead), trimNL(head))
+	}
+}
+
+// A cycle that commits nothing retries only the ticket commits a failed push
+// left behind. In a store nested in someone else's repo, the owner's own
+// commit ahead of the upstream is theirs to publish, and the cycle leaves the
+// remote as it was — with no ticket commit outstanding, and with one the
+// owner's commits would go out beside.
+func TestSyncIdleCycleLeavesOwnerCommitsUnpushed(t *testing.T) {
+	parent, storeRoot, bare := nestedStore(t)
+	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "nested.md"), []byte("---\ntitle: Nested\n---\n"), 0o644)
+	if warning := syncCentralStore(context.Background(), storeRoot); warning != "" {
+		t.Fatalf("first sync: %s", warning)
+	}
+	runGit(t, parent, "commit", "-q", "-m", "owner work in progress")
+	remoteHead, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD")
+
+	if warning := syncCentralStore(context.Background(), storeRoot); warning != "" {
+		t.Fatalf("idle sync: %s", warning)
+	}
+	if head, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD"); head != remoteHead {
+		t.Errorf("an idle cycle pushed the owner's commit: the remote moved from %s to %s", trimNL(remoteHead), trimNL(head))
+	}
+	if ahead, _ := execCommand("git", "-C", parent, "rev-list", "--count", "@{u}..HEAD"); trimNL(ahead) != "1" {
+		t.Errorf("the owner's branch is %s ahead of its upstream, want its one commit", trimNL(ahead))
+	}
+
+	// A ticket commit a rejected push left behind, then more owner work: the
+	// retry would publish the owner's commits with it, so it waits and the
+	// status says the sync is pending.
+	t.Setenv("HOME", t.TempDir())
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	hook := filepath.Join(bare, "hooks", "pre-receive")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "outstanding.md"), []byte("---\ntitle: Outstanding\n---\n"), 0o644)
+	if warning := syncCentralStore(context.Background(), storeRoot); warning == "" {
+		t.Fatal("a push through a rejecting hook reported a clean sync")
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(parent, "later.txt"), []byte("later\n"), 0o644)
+	runGit(t, parent, "add", "--", "later.txt")
+	runGit(t, parent, "commit", "-q", "-m", "more owner work")
+
+	m, err := newMaintenance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.acquire() {
+		t.Fatal("maintenance lock not taken")
+	}
+	t.Cleanup(m.release)
+	m.syncCycle(context.Background(), storeRoot)
+	if st := m.Status().Sync; !contains(st.LastError, "sync pending") || !contains(st.LastError, "outside the store") {
+		t.Errorf("status with a ticket commit behind owner commits = %+v, want the sync reported pending", st)
+	}
+	if head, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD"); head != remoteHead {
+		t.Errorf("an idle cycle pushed the owner's commits with the ticket commit: the remote moved from %s to %s", trimNL(remoteHead), trimNL(head))
+	}
+
+	// The next ticket edit commits, and its push would carry the owner's
+	// commits just the same, so it waits too.
+	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "next.md"), []byte("---\ntitle: Next\n---\n"), 0o644)
+	m.syncCycle(context.Background(), storeRoot)
+	if subject, _ := execCommand("git", "-C", parent, "log", "-1", "--format=%s", "--", "store/tickets/proj/next.md"); trimNL(subject) != "tk: sync tickets" {
+		t.Fatalf("the ticket edit was not committed: last commit touching it = %q", trimNL(subject))
+	}
+	if st := m.Status().Sync; !contains(st.LastError, "sync pending") || !contains(st.LastError, "outside the store") {
+		t.Errorf("status after a ticket edit committed behind owner commits = %+v, want the sync reported pending", st)
+	}
+	if head, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD"); head != remoteHead {
+		t.Errorf("a cycle that committed a ticket edit pushed the owner's commits with it: the remote moved from %s to %s", trimNL(remoteHead), trimNL(head))
+	}
+}
+
+// A topic branch that added a scratch file and then removed it, merged into
+// the enclosing repo's branch, leaves no net change outside the store, and
+// git's default history simplification walks past the merge. Its commits are
+// still the owner's, carrying the file, so the ticket edit's push waits.
+func TestSyncNestedStoreHoldsAMergedBranchWhoseChangesCancelOut(t *testing.T) {
+	parent, storeRoot, bare := nestedStore(t)
+	remoteHead, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD")
+
+	topic := filepath.Join(t.TempDir(), "topic")
+	runGit(t, parent, "worktree", "add", "-q", "-b", "topic", topic)
+	os.WriteFile(filepath.Join(topic, "scratch.txt"), []byte("private\n"), 0o644)
+	runGit(t, topic, "add", "--", "scratch.txt")
+	runGit(t, topic, "commit", "-q", "-m", "add scratch")
+	runGit(t, topic, "rm", "-q", "--", "scratch.txt")
+	runGit(t, topic, "commit", "-q", "-m", "remove scratch")
+	// The merge is built with plumbing so the enclosing repo's work in flight
+	// stays where it is; its tree is HEAD's, which is what the merge leaves.
+	merge, _ := execCommand("git", "-C", parent, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "topic", "-m", "merge topic")
+	runGit(t, parent, "update-ref", "HEAD", trimNL(merge))
+
+	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "nested.md"), []byte("---\ntitle: Nested\n---\n"), 0o644)
+	warning := syncCentralStore(context.Background(), storeRoot)
+	if !contains(warning, "sync pending") || !contains(warning, "outside the store") {
+		t.Errorf("warning = %q, want the push held for the merged branch's commits", warning)
+	}
+	if head, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD"); head != remoteHead {
+		t.Errorf("the ticket edit's push published the merged branch: the remote moved from %s to %s", trimNL(remoteHead), trimNL(head))
+	}
+}
+
+// Under push.default=matching a bare git push publishes every branch the
+// remote also has. The sync inspects only the current branch, so it pushes
+// only that one: another branch ahead of its remote stays where it is.
+func TestSyncPushesOnlyTheCurrentBranch(t *testing.T) {
+	storeRoot, bare := syncedStore(t)
+	runGit(t, storeRoot, "config", "push.default", "matching")
+	runGit(t, storeRoot, "push", "-q", "origin", "HEAD:refs/heads/other")
+	other := filepath.Join(t.TempDir(), "other")
+	runGit(t, storeRoot, "worktree", "add", "-q", "-b", "other", other, "origin/other")
+	os.WriteFile(filepath.Join(other, "wip.txt"), []byte("work in progress\n"), 0o644)
+	runGit(t, other, "add", "--", "wip.txt")
+	runGit(t, other, "commit", "-q", "-m", "work in progress")
+	remoteOther, _ := execCommand("git", "-C", bare, "rev-parse", "refs/heads/other")
+
+	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "edit.md"), ticketFile("edit", "Edit", ""), 0o644)
+	if warning := syncCentralStore(context.Background(), storeRoot); warning != "" {
+		t.Fatalf("syncCentralStore returned warning: %s", warning)
+	}
+	if logOut, _ := execCommand("git", "-C", storeRoot, "log", "--oneline", "-1", "@{u}"); !contains(logOut, "tk: sync tickets") {
+		t.Errorf("upstream HEAD = %q, want the sync commit pushed", logOut)
+	}
+	if now, _ := execCommand("git", "-C", bare, "rev-parse", "refs/heads/other"); now != remoteOther {
+		t.Errorf("sync pushed another branch: the remote's other moved from %s to %s", trimNL(remoteOther), trimNL(now))
+	}
+}
+
+// A commit made while the first push waits on the remote is not in the
+// history that push inspected. The pre-receive hook makes one outside the
+// store, then rejects the push; the retry's rebase carries it onto the tip, so
+// the retry inspects that tip again and holds rather than publish it.
+func TestSyncRetryDoesNotPublishACommitMadeDuringThePush(t *testing.T) {
+	storeRoot, bare := syncedStore(t)
+	remoteHead, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD")
+	flag := filepath.Join(t.TempDir(), "rejected")
+	hook := fmt.Sprintf(`#!/bin/sh
+[ -f '%s' ] && exit 0
+touch '%s'
+unset GIT_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_QUARANTINE_PATH
+cd '%s' || exit 1
+echo private > private.txt
+git add -- private.txt
+git commit -q -m private -- private.txt
+exit 1
+`, flag, flag, storeRoot)
+	if err := os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "edit.md"), ticketFile("edit", "Edit", ""), 0o644)
+
+	warning := syncCentralStore(context.Background(), storeRoot)
+	if _, err := os.Stat(flag); err != nil {
+		t.Fatalf("the first push never reached the hook: %v", err)
+	}
+	if subject, _ := execCommand("git", "-C", storeRoot, "log", "-1", "--format=%s"); trimNL(subject) != "private" {
+		t.Fatalf("HEAD = %q, want the commit the hook made during the push", trimNL(subject))
+	}
+	if !contains(warning, "sync pending") || !contains(warning, "1 commit(s) outside the store") {
+		t.Errorf("warning = %q, want the retry held for the commit outside the store", warning)
+	}
+	if head, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD"); head != remoteHead {
+		t.Errorf("the retry published the commit made during the push: the remote moved from %s to %s", trimNL(remoteHead), trimNL(head))
+	}
+}
+
+// An owner working from a fork tracks the shared repository and pushes to
+// their fork through remote.pushDefault. Sync inspects the history against
+// the upstream it tracks, so it pushes to neither: not to the shared
+// repository past the destination the owner chose, and not to the fork.
+func TestSyncHoldsABranchThatPushesElsewhere(t *testing.T) {
+	storeRoot, bare := syncedStore(t)
+	fork := t.TempDir()
+	runGit(t, fork, "init", "-q", "--bare")
+	runGit(t, storeRoot, "remote", "add", "fork", fork)
+	runGit(t, storeRoot, "config", "remote.pushDefault", "fork")
+	remoteHead, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD")
+	os.WriteFile(filepath.Join(storeRoot, "tickets", "proj", "edit.md"), ticketFile("edit", "Edit", ""), 0o644)
+
+	warning := syncCentralStore(context.Background(), storeRoot)
+	if !contains(warning, "sync pending") || !contains(warning, "tracks origin but pushes to fork") {
+		t.Errorf("warning = %q, want the sync pending, naming both remotes", warning)
+	}
+	if subject, _ := execCommand("git", "-C", storeRoot, "log", "-1", "--format=%s"); trimNL(subject) != "tk: sync tickets" {
+		t.Errorf("HEAD = %q, want the ticket edit committed", trimNL(subject))
+	}
+	if head, _ := execCommand("git", "-C", bare, "rev-parse", "HEAD"); head != remoteHead {
+		t.Errorf("sync pushed to the tracked remote past the push remote: it moved from %s to %s", trimNL(remoteHead), trimNL(head))
+	}
+	if refs, _ := execCommand("git", "-C", fork, "for-each-ref"); trimNL(refs) != "" {
+		t.Errorf("sync pushed to the fork: it holds %q", refs)
 	}
 }
 
@@ -1471,26 +1724,23 @@ func TestServeSyncStarts(t *testing.T) {
 	os.MkdirAll(filepath.Join(storeRoot, "tickets"), 0o755)
 	os.WriteFile(filepath.Join(storeRoot, "tickets", "sync-test.md"), []byte("test"), 0o644)
 
-	started := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		close(started)
-		syncLoop(ctx, storeRoot, 100*time.Millisecond)
-		close(done)
-	}()
-	<-started
+	m, err := newMaintenance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go m.run(ctx, 100*time.Millisecond)
 
 	// Wait for at least one cycle
 	time.Sleep(300 * time.Millisecond)
 	cancel()
 
-	// Join the loop before asserting: cancel only signals, and syncLoop shells
+	// Join the loop before asserting: cancel only signals, and the loop shells
 	// out to git, so a surviving child races both the log read below and
 	// t.TempDir()'s RemoveAll of the repo it is writing in.
 	select {
-	case <-done:
+	case <-m.done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("syncLoop did not stop after context cancel")
+		t.Fatal("the maintenance loop did not stop after context cancel")
 	}
 
 	// Verify the file was committed
@@ -1503,13 +1753,16 @@ func TestServeSyncStarts(t *testing.T) {
 func TestServeSyncShutdown(t *testing.T) {
 	dir := setupGitRepo(t)
 
+	t.Setenv("HOME", t.TempDir())
+	if err := project.Save(project.Config{CentralRoot: dir, Projects: map[string]project.ProjectConfig{}}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := newMaintenance()
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-
-	go func() {
-		syncLoop(ctx, dir, 50*time.Millisecond)
-		close(done)
-	}()
+	go m.run(ctx, 50*time.Millisecond)
 
 	// Let it run briefly
 	time.Sleep(150 * time.Millisecond)
@@ -1517,10 +1770,10 @@ func TestServeSyncShutdown(t *testing.T) {
 
 	// Should stop promptly
 	select {
-	case <-done:
+	case <-m.done:
 		// good
 	case <-time.After(2 * time.Second):
-		t.Fatal("syncLoop did not stop after context cancel")
+		t.Fatal("the maintenance loop did not stop after context cancel")
 	}
 }
 

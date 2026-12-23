@@ -39,10 +39,12 @@ func Listen(addr string) (net.Listener, error) {
 // Serve builds the graph, then serves ln to the callers clients names until
 // ctx is done, and shuts down gracefully: event streams end, and in-flight
 // requests finish, up to shutdownTimeout. root is the central store root
-// ticket_store_info reports. A store that cannot be read fails the start
-// rather than serving nothing, and so does TK_SOURCE in the environment: the
-// store would attribute every write to it ahead of the authenticated caller.
-func Serve(ctx context.Context, live *ticket.Live, root string, clients *Clients, ln net.Listener) error {
+// ticket_store_info reports, and maintenance, when not nil, is what GET
+// /api/status reports of the machine's sync and journal loops. A store that
+// cannot be read fails the start rather than serving nothing, and so does
+// TK_SOURCE in the environment: the store would attribute every write to it
+// ahead of the authenticated caller.
+func Serve(ctx context.Context, live *ticket.Live, root string, clients *Clients, ln net.Listener, maintenance func() MaintenanceStatus) error {
 	if v := strings.TrimSpace(os.Getenv(ticket.SourceEnv)); v != "" {
 		ln.Close()
 		return fmt.Errorf("server: %s is set to %q, which would attribute every write to it instead of the authenticated caller; unset it", ticket.SourceEnv, v)
@@ -60,6 +62,7 @@ func Serve(ctx context.Context, live *ticket.Live, root string, clients *Clients
 		return fmt.Errorf("server: start the API: %w", err)
 	}
 	defer a.close()
+	a.maintenance = maintenance
 	srv := &http.Server{Handler: handler(a, clients)}
 	srv.RegisterOnShutdown(a.stopStreams)
 	errc := make(chan error, 1)

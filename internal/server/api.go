@@ -141,6 +141,9 @@ type api struct {
 	server *ticketmcp.Server
 	tools  map[string]bool
 	hub    hub
+	// maintenance reports the machine's sync and journal loops; nil reports
+	// none.
+	maintenance func() MaintenanceStatus
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -336,12 +339,13 @@ func (a *api) snapshot(w http.ResponseWriter) (*ticket.Snapshot, bool) {
 }
 
 type statusJSON struct {
-	Snapshot    string   `json:"snapshot"`
-	Complete    bool     `json:"complete"`
-	Namespaces  []string `json:"namespaces"`
-	Diagnostics []string `json:"diagnostics,omitempty"`
-	Caller      string   `json:"caller"`
-	Owner       bool     `json:"owner"`
+	Snapshot    string             `json:"snapshot"`
+	Complete    bool               `json:"complete"`
+	Namespaces  []string           `json:"namespaces"`
+	Diagnostics []string           `json:"diagnostics,omitempty"`
+	Caller      string             `json:"caller"`
+	Owner       bool               `json:"owner"`
+	Maintenance *MaintenanceStatus `json:"maintenance,omitempty"`
 }
 
 func (a *api) status(w http.ResponseWriter, r *http.Request) {
@@ -350,14 +354,19 @@ func (a *api) status(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, statusJSON{
+	out := statusJSON{
 		Snapshot:    snap.Revision(),
 		Complete:    snap.Complete,
 		Namespaces:  nonNil(snap.Namespaces()),
 		Diagnostics: snap.Diagnostics(),
 		Caller:      caller.Name,
 		Owner:       caller.Owner,
-	})
+	}
+	if a.maintenance != nil {
+		m := a.maintenance()
+		out.Maintenance = &m
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // graphJSON is the whole graph off one reading. snapshot is the revision

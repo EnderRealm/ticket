@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/EnderRealm/ticket/v8/internal/project"
+	"github.com/EnderRealm/ticket/v8/pkg/journal"
 	"github.com/EnderRealm/ticket/v8/pkg/ticket"
 	"github.com/spf13/cobra"
 )
@@ -75,7 +77,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("central store is not in a git repository: %w", err)
 	}
 
-	warning := syncCentralStore(storeRoot)
+	warning := syncCentralStore(context.Background(), storeRoot)
 
 	if jsonOutput {
 		data, _ := json.MarshalIndent(map[string]any{
@@ -94,36 +96,20 @@ func runSync(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// syncLoop runs syncCentralStore on a ticker until ctx is cancelled.
-func syncLoop(ctx context.Context, storeRoot string, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if warning := syncCentralStore(storeRoot); warning != "" {
-				log.Printf("sync: %s", warning)
-			}
-		}
-	}
-}
-
 // syncCentralStore performs a single sync cycle: fetch, then under the store
 // lock pull, stage and commit, then push. Returns a warning message on
 // problems, or empty string on success/no-op.
 //
-// The cycle is split around the store lock. The network half — the fetch and
-// the push — runs outside it: either can hang on a remote for as long as the
-// transport allows, and a tk writer waiting on the lock behind it would time
+// The cycle is split around the store lock. The network half — the fetches and
+// the pushes — runs outside it: any of them can hang on a remote until
+// RemoteGit's timeout, and a tk writer waiting on the lock behind it would time
 // out on a store nothing is changing. Everything that changes or reads the
-// working tree to commit it — the rebase pull, the unmerged-paths check,
-// staging, the conflict-marker scan and the commit — runs under the exclusive
-// lock (ticket.WithStoreLock), so no writer lands a ticket mid-rebase or
-// mid-commit and no reader snapshots a half-applied merge. The retry after a
-// rejected push re-enters the lock for its own rebase pull.
+// working tree to commit it — the rebase onto the fetched upstream, the
+// unmerged-paths check, staging, the conflict-marker scan and the commit — runs
+// under the exclusive lock (ticket.WithStoreLock), so no writer lands a ticket
+// mid-rebase or mid-commit and no reader snapshots a half-applied merge. The
+// retry after a rejected push fetches again outside the lock and re-enters it
+// for its own rebase.
 //
 // Every git invocation runs with `-C storeRoot`, not with the repo toplevel
 // findGitRoot resolves. For a store root nested inside another repo — the
@@ -137,13 +123,14 @@ func syncLoop(ctx context.Context, storeRoot string, interval time.Duration) {
 // checks, the commit and the reset that follows a refusal all carry
 // centralStorePaths, making sync and init identical consumers of it, so sync
 // cannot commit or unstage anything outside the store. The remote half cannot
-// be scoped — `git push` and `git pull --rebase --autostash` act on the
-// repository's current branch and whole worktree, and `-C` only sets the
-// working directory. Push is kept for a nested store regardless: it publishes
-// commits already on the owner's branch to the owner's own upstream and
-// rewrites neither. The rebase pull is refused there instead, at the single
-// choke point both callers go through — see pullRebaseAutostash.
-func syncCentralStore(storeRoot string) string {
+// be scoped — `git push` and `git rebase --autostash` act on the repository's
+// current branch and whole worktree, and `-C` only sets the working directory.
+// Push is kept for a nested store as long as the branch carries no commit
+// outside the store: it publishes the store's commits on the owner's branch to
+// the owner's own upstream and rewrites neither. The rebase is refused there
+// instead, at the single choke point both callers go through — see
+// pullRebaseAutostash.
+func syncCentralStore(ctx context.Context, storeRoot string) string {
 	// Check sync-blocked marker
 	if blocked := readSyncBlocked(storeRoot); blocked != "" {
 		if syncBlockResolved(storeRoot) {
@@ -176,16 +163,16 @@ func syncCentralStore(storeRoot string) string {
 	// Fetch first, outside the lock, so the push branch never starts from a
 	// stale base. Runs every cycle regardless of local changes — without this,
 	// a machine with no outgoing commits never picks up incoming ones.
-	behind, msg := fetchBehind(storeRoot)
+	behind, msg := fetchBehind(ctx, storeRoot, "")
 	if msg != "" {
 		return msg
 	}
 
 	// A lock that cannot be taken is a skipped cycle, not a blocked marker: a
 	// writer stuck holding it is transient, and the next cycle tries again.
-	var merged, committed bool
+	var merged bool
 	if err := ticket.WithStoreLock(storeRoot, true, func() error {
-		merged, committed, msg = commitStoreTree(storeRoot, behind)
+		merged, _, msg = commitStoreTree(storeRoot, behind)
 		return nil
 	}); err != nil {
 		return fmt.Sprintf("sync skipped: store lock: %v", err)
@@ -213,9 +200,6 @@ func syncCentralStore(storeRoot string) string {
 	if msg != "" {
 		return withReport(msg)
 	}
-	if !committed {
-		return withReport("")
-	}
 
 	// Check for remote
 	remotes, err := gitRemoteNames(storeRoot)
@@ -223,23 +207,74 @@ func syncCentralStore(storeRoot string) string {
 		return withReport("") // no remote, commit-only mode
 	}
 
-	// Check for unpushed commits
-	if !hasUnpushedCommits(storeRoot) {
+	// The inspection and the push name one commit rather than HEAD, which the
+	// owner can move while a push waits on the remote: what is pushed is exactly
+	// the history that was inspected.
+	tip := headRev(storeRoot)
+	if tip == "" {
+		return withReport("cannot resolve the commit to push")
+	}
+	n, upstream, err := unpushedStoreCommits(storeRoot, tip)
+	if err != nil {
+		return withReport(fmt.Sprintf("cannot count unpushed ticket commits (%v)", err))
+	}
+	// Every cycle pushes the ticket commits the upstream lacks, so one that
+	// committed nothing still pushes those a failed push left behind, rather
+	// than leaving them for the next edit, however long that is.
+	switch {
+	case n == 0:
 		return withReport("")
+	case !upstream:
+		// Without an upstream there is no branch to push to by name, and a bare
+		// push follows push.default, which under matching publishes every branch
+		// the remote also has. The commits stay unpushed, a failure for as long
+		// as it lasts rather than a clean cycle.
+		return withReport(fmt.Sprintf("%d ticket commit(s) unpushed: the store's branch has no upstream; set one with git push -u", n))
+	}
+	remote, pushRemote, ref, err := upstreamTarget(storeRoot)
+	if err != nil {
+		return withReport(fmt.Sprintf("cannot resolve the branch's upstream to push to (%v)", err))
+	}
+	// A branch that publishes somewhere other than the remote it tracks — a
+	// fork workflow's branch.<name>.pushRemote or remote.pushDefault — is not
+	// pushed to its upstream behind the owner's back, nor to the push remote,
+	// whose history the cycle never inspected.
+	if pushRemote != remote {
+		return withReport(fmt.Sprintf("sync pending: %d ticket commit(s) unpushed; the branch tracks %s but pushes to %s, and sync pushes only to the remote it tracks; push the branch yourself, or point its push remote at %s", n, remote, pushRemote, remote))
+	}
+	if msg := foreignCommitsPending(storeRoot, tip, n); msg != "" {
+		return withReport(msg)
 	}
 
-	// Push
-	pushOut, err := exec.Command("git", "-C", storeRoot, "push").CombinedOutput()
+	pushOut, err := journal.RemoteGit(ctx, storeRoot, "push", remote, tip+":"+ref)
 	if err == nil {
 		clearSyncBlocked(storeRoot)
 		return withReport("")
 	}
+	// A push the cycle's end killed is not a rejection: no rebase starts on a
+	// process that is shutting down.
+	if ctx.Err() != nil {
+		return withReport(fmt.Sprintf("sync stopped: git push interrupted (%v)", ctx.Err()))
+	}
+	// Nor is one that ran out its time: the remote it hung on is the one the
+	// retry's fetch would wait on next. The ticket commits stay unpushed, and
+	// the next cycle pushes them.
+	if errors.Is(err, context.DeadlineExceeded) {
+		msg := "git push timed out"
+		if out := strings.TrimSpace(string(pushOut)); out != "" {
+			msg += fmt.Sprintf(" (%s)", ticket.SanitizeControl(out))
+		}
+		return withReport(msg)
+	}
 
-	// Push failed — pull --rebase --autostash and retry, handing down the push's
-	// own output. The retry runs on any push failure, not only a rejection, and
-	// the pull fixes none of the others — a branch with no upstream configured
-	// lands here too — so that output is the only account of why the push
-	// failed, and it is composed into the message and the marker there.
+	// Push failed — fetch, rebase --autostash onto the upstream and retry,
+	// handing down the push's own output. The retry runs on any push failure,
+	// not only a rejection, and the rebase fixes none of the others, so that
+	// output is the only account of why the push failed, and it is composed
+	// into the message and the marker there.
+	if _, msg := fetchBehind(ctx, storeRoot, string(pushOut)); msg != "" {
+		return withReport(msg)
+	}
 	var moved bool
 	if err := ticket.WithStoreLock(storeRoot, true, func() error {
 		moved, msg = rebasePull(storeRoot, string(pushOut))
@@ -254,7 +289,16 @@ func syncCentralStore(storeRoot string) string {
 		report = mergedStoreWarning(storeRoot)
 	}
 
-	if out, err := exec.Command("git", "-C", storeRoot, "push").CombinedOutput(); err != nil {
+	// The rebase replays whatever the branch carries now, commits made while
+	// the first push was out included, so the tip it leaves is inspected
+	// afresh before it goes.
+	if tip = headRev(storeRoot); tip == "" {
+		return withReport("cannot resolve the commit to push")
+	}
+	if msg := foreignCommitsPending(storeRoot, tip, n); msg != "" {
+		return withReport(msg)
+	}
+	if out, err := journal.RemoteGit(ctx, storeRoot, "push", remote, tip+":"+ref); err != nil {
 		return withReport(fmt.Sprintf("git push failed after rebase (%s)", ticket.SanitizeControl(strings.TrimSpace(string(out)))))
 	}
 
@@ -262,10 +306,27 @@ func syncCentralStore(storeRoot string) string {
 	return withReport("")
 }
 
+// foreignCommitsPending holds the push of tip while the history it adds to the
+// upstream carries commits outside the store — the enclosing repo owner's
+// work, in a nested store — since the push would publish those too, whether
+// the cycle committed a ticket edit or is retrying one left behind. It returns
+// the pending warning, or "" when tip may go. n is the ticket commits waiting,
+// for the warning.
+func foreignCommitsPending(storeRoot, tip string, n int) string {
+	foreign, err := outgoingCommits(storeRoot, tip, true, outsideStorePaths())
+	switch {
+	case err != nil:
+		return fmt.Sprintf("cannot count unpushed commits outside the store (%v)", err)
+	case foreign > 0:
+		return fmt.Sprintf("sync pending: %d ticket commit(s) unpushed; the branch also carries %d commit(s) outside the store, which sync does not publish on its own; push the branch yourself", n, foreign)
+	}
+	return ""
+}
+
 // commitStoreTree is the half of a cycle that touches the working tree,
-// called with the exclusive store lock held: the rebase pull when the fetch
-// found the branch behind, the guards, staging and the commit. It reports
-// whether the pull moved HEAD — the tree now holds commits from elsewhere —
+// called with the exclusive store lock held: the rebase onto the upstream when
+// the fetch found the branch behind, the guards, staging and the commit. It
+// reports whether the rebase moved HEAD — the tree now holds commits from elsewhere —
 // and whether a commit was made, or the warning that stopped it.
 func commitStoreTree(storeRoot string, behind bool) (merged, committed bool, msg string) {
 	if behind {
@@ -274,7 +335,7 @@ func commitStoreTree(storeRoot string, behind bool) (merged, committed bool, msg
 		}
 	}
 
-	// Refuse to proceed if the working tree has unmerged paths. `pull --rebase
+	// Refuse to proceed if the working tree has unmerged paths. `rebase
 	// --autostash` exits 0 even when the autostash pop conflicts, so a stash
 	// pop conflict on config.yaml would otherwise be staged and committed
 	// verbatim with the conflict markers intact.
@@ -506,11 +567,15 @@ func hasConflictMarker(content []byte) bool {
 }
 
 // fetchBehind fetches origin and reports whether the current branch is behind
-// its upstream, for the rebase pull the caller then runs under the store lock.
+// its upstream, for the rebase the caller then runs under the store lock.
 // Returns a warning (and writes the sync-blocked marker) when the fetch fails,
 // or empty string on success / no remote / no upstream. Nothing here touches
 // the working tree, which is what lets it run outside the lock.
-func fetchBehind(storeRoot string) (behind bool, msg string) {
+//
+// pushOut is the failed push's raw output when the retry path calls this, and
+// empty for the pre-flight fetch; it is appended to a fetch failure the way
+// pullRebaseAutostash appends it to its own.
+func fetchBehind(ctx context.Context, storeRoot, pushOut string) (behind bool, msg string) {
 	remotes, err := gitRemoteNames(storeRoot)
 	if err != nil || len(remotes) == 0 {
 		return false, ""
@@ -521,8 +586,11 @@ func fetchBehind(storeRoot string) (behind bool, msg string) {
 		return false, ""
 	}
 
-	if out, err := exec.Command("git", "-C", storeRoot, "fetch").CombinedOutput(); err != nil {
+	if out, err := journal.RemoteGit(ctx, storeRoot, "fetch"); err != nil {
 		msg := fmt.Sprintf("sync blocked: git fetch failed (%s)", ticket.SanitizeControl(strings.TrimSpace(string(out))))
+		if cause := strings.TrimSpace(pushOut); cause != "" {
+			msg = fmt.Sprintf("%s (git push failed: %s)", msg, ticket.SanitizeControl(cause))
+		}
 		writeSyncBlocked(storeRoot, msg)
 		return false, msg
 	}
@@ -530,14 +598,17 @@ func fetchBehind(storeRoot string) (behind bool, msg string) {
 	return behindUpstream(storeRoot), ""
 }
 
-// pullRebaseAutostash runs the rebase pull both the pre-flight pull and the
-// post-rejection retry need, writing the blocked marker and returning a warning
-// on failure. It aborts only a rebase it started itself: `git rebase --abort` on
-// one sync did not start discards the repo owner's in-progress rebase and every
-// commit they made during it, so an unresolvable state counts as pre-existing.
+// pullRebaseAutostash runs the local half of the rebase pull both the
+// pre-flight pull and the post-rejection retry need — `git rebase --autostash`
+// onto the upstream the caller fetched outside the store lock, so nothing under
+// the lock waits on a remote — writing the blocked marker and returning a
+// warning on failure. It aborts only a rebase it started itself: `git rebase
+// --abort` on one sync did not start discards the repo owner's in-progress
+// rebase and every commit they made during it, so an unresolvable state counts
+// as pre-existing.
 //
-// The pull is refused outright when the store root is not the repository's own
-// toplevel. `pull --rebase --autostash` acts on the repository's current branch
+// The rebase is refused outright when the store root is not the repository's
+// own toplevel. `rebase --autostash` acts on the repository's current branch
 // and whole worktree, and `-C` only sets the working directory, so for a store
 // nested inside a repo tk does not own it stashes that owner's entire
 // uncommitted worktree, rebases their current branch onto its upstream and pops
@@ -553,14 +624,14 @@ func fetchBehind(storeRoot string) (behind bool, msg string) {
 // empty for the pre-flight pull. It is appended to whatever refusal or failure
 // comes out, so one blocked cycle has one message and one marker write.
 //
-// The pull's own output and the failed push's are both filtered before they
+// The rebase's own output and the failed push's are both filtered before they
 // reach the message, per writeSyncBlocked. Filtered here rather than at the
 // call sites, which cannot then forget.
 func pullRebaseAutostash(storeRoot, pushOut string) string {
 	msg := nestedRebaseRefusal(storeRoot)
 	if msg == "" {
 		rebasing := rebaseInProgress(storeRoot)
-		out, err := exec.Command("git", "-C", storeRoot, "pull", "--rebase", "--autostash").CombinedOutput()
+		out, err := exec.Command("git", "-C", storeRoot, "rebase", "--autostash", "@{u}").CombinedOutput()
 		if err == nil {
 			logForeignUnmergedPaths(storeRoot)
 			return ""
@@ -571,7 +642,7 @@ func pullRebaseAutostash(storeRoot, pushOut string) string {
 			aborted = "; aborted rebase"
 		}
 		logForeignUnmergedPaths(storeRoot)
-		msg = fmt.Sprintf("sync blocked: git pull --rebase --autostash failed%s (%s)", aborted, ticket.SanitizeControl(strings.TrimSpace(string(out))))
+		msg = fmt.Sprintf("sync blocked: git rebase --autostash failed%s (%s)", aborted, ticket.SanitizeControl(strings.TrimSpace(string(out))))
 	}
 	if cause := strings.TrimSpace(pushOut); cause != "" {
 		msg = fmt.Sprintf("%s (git push failed: %s)", msg, ticket.SanitizeControl(cause))
@@ -613,7 +684,7 @@ func nestedRebaseRefusal(storeRoot string) string {
 	msg := fmt.Sprintf("%s%s, the repository the store is nested inside and tk does not own", syncBlockedRefusePrefix, ticket.SanitizeControl(top))
 	// The instruction to reconcile is only true when there is something to
 	// reconcile. The post-push-failure retry reaches this for any failed push,
-	// a branch with no upstream among them, and a marker sending someone to
+	// a hook's rejection among them, and a marker sending someone to
 	// resolve a divergence that does not exist is worse than one that states
 	// the refusal alone — the caller carries the push's own error alongside it.
 	if behindUpstream(storeRoot) {
@@ -624,7 +695,7 @@ func nestedRebaseRefusal(storeRoot string) string {
 
 // logForeignUnmergedPaths reports unmerged paths anywhere in the repository
 // that fall outside centralStorePaths, on both exits of the rebase pull.
-// `pull --rebase --autostash` exits 0 even when the autostash pop conflicts,
+// `rebase --autostash` exits 0 even when the autostash pop conflicts,
 // and the blocking guard is scoped to the store's own paths on purpose, so a
 // pop this sync just caused in the repo owner's files would otherwise leave no
 // trace anywhere. The failure exit writes the blocked marker, but that carries
@@ -692,7 +763,7 @@ func logForeignUnmergedPaths(storeRoot string) {
 	if len(names) > maxForeignUnmergedPaths {
 		names = append(names[:maxForeignUnmergedPaths], fmt.Sprintf("+%d more", len(names)-maxForeignUnmergedPaths))
 	}
-	log.Printf("sync: unmerged paths outside the store after git pull --rebase --autostash (%s); resolve them in the enclosing repository", strings.Join(names, ", "))
+	log.Printf("sync: unmerged paths outside the store after git rebase --autostash (%s); resolve them in the enclosing repository", strings.Join(names, ", "))
 }
 
 // maxForeignUnmergedPaths bounds the names one log line carries. The scan is
@@ -766,7 +837,7 @@ func repoStateInProgress(storeRoot string) (string, bool) {
 }
 
 // rebaseInProgress reports whether a rebase is already underway before sync
-// runs a `pull --rebase` of its own. `git rebase --abort` on a rebase sync did
+// runs a rebase of its own. `git rebase --abort` on a rebase sync did
 // not start discards the repo owner's in-progress rebase and every commit they
 // made during it, so an unresolvable state counts as one: a skipped abort
 // leaves a rebase for someone to finish, an unwarranted one destroys work.
@@ -814,13 +885,67 @@ func gitRemoteNames(storeRoot string) ([]string, error) {
 	return names, nil
 }
 
-func hasUnpushedCommits(storeRoot string) bool {
-	out, err := exec.Command("git", "-C", storeRoot, "rev-list", "--count", "@{u}..HEAD").CombinedOutput()
-	if err != nil {
-		// No upstream — treat as unpushed
-		return true
+// unpushedStoreCommits counts the commits in tip's history that touch
+// centralStorePaths and that no remote holds yet: the ones the current branch's
+// upstream lacks, or, when it has no upstream (upstream false), the ones no
+// remote-tracking ref holds. Commits outside the store do not count: in a store
+// nested in a repo tk does not own they are the owner's work, and a cycle that
+// committed nothing has no business publishing it.
+func unpushedStoreCommits(storeRoot, tip string) (n int, upstream bool, err error) {
+	upstream = exec.Command("git", "-C", storeRoot, "rev-parse", "--verify", "--quiet", "@{u}").Run() == nil
+	n, err = outgoingCommits(storeRoot, tip, upstream, centralStorePaths)
+	return n, upstream, err
+}
+
+// outgoingCommits counts the commits in tip's history that touch pathspec
+// (relative to storeRoot) and that the current branch's upstream lacks, or,
+// without one, that no remote-tracking ref holds. --full-history walks every
+// parent of a merge: by default git follows only a parent the merge's tree
+// matches on pathspec, so a merged branch whose changes cancel out would count
+// as nothing while its commits still go out with the push.
+func outgoingCommits(storeRoot, tip string, upstream bool, pathspec []string) (int, error) {
+	args := []string{"-C", storeRoot, "rev-list", "--count", "--full-history", "@{u}.." + tip}
+	if !upstream {
+		args = []string{"-C", storeRoot, "rev-list", "--count", "--full-history", tip, "--not", "--remotes"}
 	}
-	return strings.TrimSpace(string(out)) != "0"
+	out, err := exec.Command("git", append(append(args, "--"), pathspec...)...).Output()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(string(out)))
+}
+
+// outsideStorePaths is the pathspec for everything in the repository but
+// centralStorePaths: its whole tree from the top, less each store path.
+func outsideStorePaths() []string {
+	spec := []string{":(top)"}
+	for _, path := range centralStorePaths {
+		spec = append(spec, ":(exclude)"+path)
+	}
+	return spec
+}
+
+// upstreamTarget names the remote the current branch tracks and the branch it
+// tracks there, for a push that names both, so the push carries only the
+// inspected history whatever push.default says — matching would publish every
+// branch the remote also has. pushRemote is where git itself would push the
+// branch: branch.<name>.pushRemote, else remote.pushDefault, else the tracked
+// remote.
+func upstreamTarget(storeRoot string) (remote, pushRemote, ref string, err error) {
+	head, err := exec.Command("git", "-C", storeRoot, "symbolic-ref", "-q", "HEAD").Output()
+	if err != nil {
+		return "", "", "", fmt.Errorf("HEAD is not on a branch")
+	}
+	branch := strings.TrimSpace(string(head))
+	out, err := exec.Command("git", "-C", storeRoot, "for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remotename)", branch).Output()
+	if err != nil {
+		return "", "", "", err
+	}
+	fields := strings.Split(strings.TrimSpace(string(out)), "\x00")
+	if len(fields) != 3 || fields[0] == "" || fields[1] == "" || fields[2] == "" {
+		return "", "", "", fmt.Errorf("no upstream remote and branch for %s", branch)
+	}
+	return fields[0], fields[2], fields[1], nil
 }
 
 func readSyncBlocked(storeRoot string) string {

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,8 +17,12 @@ var recomputeProject string
 var recomputeCmd = &cobra.Command{
 	Use:   "recompute",
 	Short: "Rebuild commit journal from git history",
-	Long:  "Delete and rebuild commits.jsonl by scanning the full git history for bracket-ref commits.",
-	RunE:  runRecompute,
+	Long: "Delete and rebuild commits.jsonl by scanning the full git history for bracket-ref commits.\n\n" +
+		"The history is the one the journal watch lands from: the checked-out branch's upstream,\n" +
+		"as last fetched, in a checkout with a remote, and HEAD in one without. Recompute does not\n" +
+		"fetch: commits pushed since the last fetch are left for the watch cycle to journal and land.\n" +
+		"A checkout whose branch has no upstream on a remote has none, and the old journal is kept.",
+	RunE: runRecompute,
 }
 
 func init() {
@@ -60,15 +65,25 @@ func runRecompute(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Scan the full history the watch cycle lands from, which it then extends:
+	// a commit recorded here is one the cycle skips, so an unpushed one would
+	// never land, and nor would a pushed one this scan fetched first — only the
+	// cycle fetches. Scanned before the old journal goes, so a checkout with no
+	// pushed history to scan keeps it.
+	commits, warning, ok, err := journal.LandedCommits(context.Background(), entry.Path, "", entry.RegisteredAt, false)
+	if !ok {
+		return fmt.Errorf("%s", warning)
+	}
+	if err != nil {
+		return err
+	}
+	if warning != "" {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", warning)
+	}
+
 	// Delete existing journal
 	if err := os.Remove(jPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove old journal: %w", err)
-	}
-
-	// Scan full git history
-	commits, err := journal.CollectCommits(entry.Path, "", entry.RegisteredAt)
-	if err != nil {
-		return err
 	}
 
 	var entries []journal.Entry

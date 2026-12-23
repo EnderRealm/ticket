@@ -2,6 +2,7 @@ package journal
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,8 +25,9 @@ type WatchCycleResult struct {
 
 // RunWatchCycle processes new git commits for a project, extracts ticket
 // references, computes diff stats, appends journal entries, and optionally
-// auto-closes tickets.
-func RunWatchCycle(projectName string, cfg project.ProjectConfig, store ticket.Store) (WatchCycleResult, error) {
+// auto-closes tickets. The commits are LandedCommits': pushed ones, in a
+// checkout with a remote; ctx ends the fetch that finds them.
+func RunWatchCycle(ctx context.Context, projectName string, cfg project.ProjectConfig, store ticket.Store) (WatchCycleResult, error) {
 	var result WatchCycleResult
 
 	jPath, err := JournalPath(projectName)
@@ -48,8 +50,11 @@ func RunWatchCycle(projectName string, cfg project.ProjectConfig, store ticket.S
 		return result, fmt.Errorf("no git repository at %s", cfg.Path)
 	}
 
-	commits, err := CollectCommits(cfg.Path, lastSHA, cfg.RegisteredAt)
-	if err != nil {
+	commits, warning, ok, err := LandedCommits(ctx, cfg.Path, lastSHA, cfg.RegisteredAt, true)
+	if warning != "" {
+		result.Warnings = append(result.Warnings, warning)
+	}
+	if !ok || err != nil {
 		return result, err
 	}
 

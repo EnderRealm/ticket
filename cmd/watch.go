@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/EnderRealm/ticket/v8/internal/project"
-	"github.com/EnderRealm/ticket/v8/pkg/journal"
 	"github.com/EnderRealm/ticket/v8/pkg/ticket"
 	"github.com/spf13/cobra"
 )
@@ -23,7 +22,10 @@ import (
 var watchCmd = &cobra.Command{
 	Use:   "watch",
 	Short: "Background git commit watcher",
-	Long:  "Watch git history and link commits to tickets via bracket refs [ticket-id]. Use 'tk serve' for the MCP server.",
+	Long: "Watch git history and link commits to tickets via bracket refs [ticket-id]. Use 'tk serve' for the MCP server.\n\n" +
+		"The watcher runs the machine's sync and journal cycles while it holds the maintenance\n" +
+		"lock, which one tk server, tk serve or tk watch run holds at a time; while another\n" +
+		"holds it, the watcher runs nothing and takes over when that process exits.",
 }
 
 var watchStartCmd = &cobra.Command{
@@ -319,12 +321,6 @@ func runWatchRun(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--interval must be > 0")
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-
 	// Write PID file
 	pidPath, err := watchPIDPath()
 	if err == nil {
@@ -340,73 +336,28 @@ func runWatchRun(cmd *cobra.Command, args []string) error {
 
 	migrateJournalDefaults(&cfg)
 
-	summary := journalingSummary(cfg)
-	log.Printf("watch starting: %s interval=%s once=%t", summary, watchInterval, watchOnce)
+	m, err := newMaintenance()
+	if err != nil {
+		return err
+	}
+	log.Printf("watch starting: interval=%s once=%t", watchInterval, watchOnce)
 	defer log.Println("watch stopping")
 
-	cycle := func() {
-		cfg, err = project.Load()
-		if err != nil {
-			log.Printf("warning: reload config: %v", err)
-			return
-		}
-		// The config is reloaded every tick, so a project switched on or off
-		// mid-run is reported once rather than every cycle or never.
-		if reloaded := journalingSummary(cfg); reloaded != summary {
-			log.Printf("watch config changed: %s", reloaded)
-			summary = reloaded
-		}
-
-		for name, entry := range cfg.Projects {
-			if !entry.AutoLink && !entry.AutoClose {
-				continue
-			}
-
-			store, err := watchStoreFor(cfg, name)
-			if err != nil {
-				log.Printf("%q: resolve store: %v", name, err)
-				continue
-			}
-
-			result, err := journal.RunWatchCycle(name, entry, store)
-			for _, w := range result.Warnings {
-				log.Printf("%q: %s", name, w)
-			}
-			if err != nil {
-				log.Printf("%q: %v", name, err)
-				continue
-			}
-			if result.Appended > 0 || result.Closed > 0 {
-				log.Printf("%q: appended %d, closed %d", name, result.Appended, result.Closed)
-			}
-		}
-	}
-
-	cycle()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	if watchOnce {
+		m.tick(ctx)
+		m.release()
 		return nil
 	}
-
-	ticker := time.NewTicker(watchInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-sigCh:
-			cancel()
-			return nil
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-			cycle()
-		}
-	}
+	m.run(ctx, watchInterval)
+	return nil
 }
 
 // journalingSummary names which projects the cycle journals and which it walks
 // past, so a watcher that is running but inert is visible in the log rather
-// than silent. The predicate is the one both cycle loops enter on, so skipped is
-// exactly the set they walk past. It is also the change-detection key for a
+// than silent. The predicate is the one the journal cycle enters on, so skipped
+// is exactly the set it walks past. It is also the change-detection key for a
 // config reload, so a flag missing from it makes toggling that flag invisible.
 func journalingSummary(cfg project.Config) string {
 	journaling := 0
@@ -423,11 +374,11 @@ func journalingSummary(cfg project.Config) string {
 }
 
 // migrateJournalDefaults applies the one-time journal-defaults migration to cfg
-// and persists it. Both journal entry points run it — `tk watch run` and the
-// loop `tk serve` starts — since either can be the first to open a store whose
-// registrations predate the flip; the marker in the shared config makes the
-// second one a no-op. Both are already past the TK_STORE_ROOT guard, so no
-// sandbox config is rewritten.
+// and persists it. Every journal entry point runs it — `tk watch run` and the
+// loop `tk serve` and `tk server` start — since any can be the first to open a
+// store whose registrations predate the flip; the marker in the shared config
+// makes the later ones a no-op. All are already past the TK_STORE_ROOT guard,
+// so no sandbox config is rewritten.
 //
 // A failed save is a warning, not a failure: the migration decides whether a
 // journal runs, not whether the watcher or the MCP server may.
@@ -457,8 +408,8 @@ func migrateJournalDefaults(cfg *project.Config) {
 // log.
 const watchSource = "watch"
 
-// watchStoreFor is the store a journal watch cycle writes into, for `tk watch`
-// and for the loop `tk serve` runs: the project's directory in the central
+// watchStoreFor is the store a journal watch cycle writes into, whichever
+// process runs it (see maintenance): the project's directory in the central
 // store, or no store at all for a project that is not registered centrally — its
 // commits are still journalled, and RunWatchCycle skips the auto-close that
 // needs a store.

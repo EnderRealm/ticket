@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -160,7 +161,7 @@ func TestWatchCycle_AutoCloseOutputs(t *testing.T) {
 		AutoLink:  true,
 		AutoClose: true,
 	}
-	result, err := RunWatchCycle("outputs-test", cfg, store)
+	result, err := RunWatchCycle(context.Background(), "outputs-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +245,7 @@ func TestWatchCycle_AutoCloseCountsTowardsNamespacedParent(t *testing.T) {
 	commitFile(t, repoDir, "fix.go", "package fix\n", "Closes: ["+child.ID+"] Landed the last child")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	result, err := RunWatchCycle("propagate-test", cfg, store)
+	result, err := RunWatchCycle(context.Background(), "propagate-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +292,7 @@ func TestWatchCycle_NamespacedRef(t *testing.T) {
 	commitFile(t, repoDir, "b.go", "package b\n", "Closes: [ns-test/"+tk.ID+"] Land the work")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	result, err := RunWatchCycle("ns-test", cfg, store)
+	result, err := RunWatchCycle(context.Background(), "ns-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +352,7 @@ func TestWatchCycle_DualFormRefIsOneEntry(t *testing.T) {
 	commitFile(t, repoDir, "a.go", "package a\n", "[dual-test/"+tk.ID+"] Land it\n\nCloses: ["+tk.ID+"]")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	result, err := RunWatchCycle("dual-test", cfg, store)
+	result, err := RunWatchCycle(context.Background(), "dual-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +401,7 @@ func TestWatchCycle_ForeignNamespacedRef(t *testing.T) {
 	commitFile(t, repoDir, "a.go", "package a\n", "Closes: [other-project/"+tk.ID+"] Landed elsewhere")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	result, err := RunWatchCycle("home-test", cfg, store)
+	result, err := RunWatchCycle(context.Background(), "home-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +447,7 @@ func TestWatchCycle_RootRefNeverCloses(t *testing.T) {
 	commitFile(t, repoDir, "a.go", "package a\n", "Closes: ["+project.RootNamespace+"/idea-1234] Landed an idea")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	result, err := RunWatchCycle("root-ref-test", cfg, store)
+	result, err := RunWatchCycle(context.Background(), "root-ref-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,6 +470,50 @@ func TestWatchCycle_RootRefNeverCloses(t *testing.T) {
 	}
 }
 
+// A branch whose upstream is a local branch — git switch -c feat --track main
+// in a checkout that has a remote — reaches commits that exist only on local
+// main. They are no more pushed than HEAD's, so a closing commit there neither
+// lands nor is journalled, and the cycle says why.
+func TestWatchCycle_LocalUpstreamLandsNothing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	repoDir := initTestRepo(t)
+	bare := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(bare, "init", "--bare", "-q")
+	commitFile(t, repoDir, "base.go", "package base\n", "Base")
+	git(repoDir, "remote", "add", "origin", bare)
+	git(repoDir, "push", "-q", "-u", "origin", "HEAD")
+	mainBranch := git(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
+
+	store := ticket.NewProjectFileStore(t.TempDir(), "local-upstream")
+	tk := mkTicket(t, store, "Local only", ticket.StatusOpen)
+	commitFile(t, repoDir, "a.go", "package a\n", "Closes: ["+tk.ID+"] Land the leaf")
+	git(repoDir, "switch", "-q", "-c", "feat", "--track", mainBranch)
+
+	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
+	result, err := RunWatchCycle(context.Background(), "local-upstream", cfg, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Closed != 0 || result.Appended != 0 || len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "no upstream on a remote") {
+		t.Fatalf("cycle closed %d, appended %d, warnings %v, want nothing landed and the missing remote upstream named", result.Closed, result.Appended, result.Warnings)
+	}
+	if got, _ := store.Get(tk.ID); got.Status != ticket.StatusOpen {
+		t.Errorf("%s status = %s, want it still open", tk.ID, got.Status)
+	}
+	if entries, _ := ReadEntries("local-upstream"); len(entries) != 0 {
+		t.Errorf("journal = %+v, want nothing", entries)
+	}
+}
+
 // TestWatchCycle_LocalCloseLandsOnce is the local close across cycles: the
 // bare ref reaches the project-scoped store, the close lands on the first
 // cycle, the journal keys it bare, and the second cycle — the commit now in
@@ -482,14 +527,14 @@ func TestWatchCycle_LocalCloseLandsOnce(t *testing.T) {
 	commitFile(t, repoDir, "a.go", "package a\n", "Closes: ["+tk.ID+"] Land the leaf")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	first, err := RunWatchCycle("once-test", cfg, store)
+	first, err := RunWatchCycle(context.Background(), "once-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.Closed != 1 || first.Appended != 1 {
 		t.Fatalf("first cycle closed %d, appended %d, want 1 and 1: %v", first.Closed, first.Appended, first.Warnings)
 	}
-	second, err := RunWatchCycle("once-test", cfg, store)
+	second, err := RunWatchCycle(context.Background(), "once-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,14 +607,14 @@ func TestWatchCycle_RetiredAutoRetrospectStartsNoLoom(t *testing.T) {
 	tk := mkTicket(t, store, "Retired retro leaf", ticket.StatusOpen)
 	commitFile(t, repoDir, "a.go", "package a\n", "Closes: ["+tk.ID+"] Land the leaf")
 
-	result, err := RunWatchCycle("retired-retro", entry, store)
+	result, err := RunWatchCycle(context.Background(), "retired-retro", entry, store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Closed != 1 || result.Appended != 1 {
 		t.Fatalf("closed %d, appended %d, want 1 and 1: %v", result.Closed, result.Appended, result.Warnings)
 	}
-	if _, err := RunWatchCycle("retired-retro", entry, store); err != nil {
+	if _, err := RunWatchCycle(context.Background(), "retired-retro", entry, store); err != nil {
 		t.Fatal(err)
 	}
 
@@ -610,7 +655,7 @@ func TestWatchCycle_FreshStateKeepsReopenedTicket(t *testing.T) {
 	commitFile(t, repoDir, "a.go", "package a\n", "Closes: ["+tk.ID+"] Land the leaf")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	first, err := RunWatchCycle("reopen-test", cfg, store)
+	first, err := RunWatchCycle(context.Background(), "reopen-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +670,7 @@ func TestWatchCycle_FreshStateKeepsReopenedTicket(t *testing.T) {
 	}
 
 	removeWatchState(t, "reopen-test")
-	replay, err := RunWatchCycle("reopen-test", cfg, store)
+	replay, err := RunWatchCycle(context.Background(), "reopen-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +729,7 @@ func TestWatchCycle_FreshStateLeavesClosedTicket(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				first, err := RunWatchCycle("closed-test", cfg, store)
+				first, err := RunWatchCycle(context.Background(), "closed-test", cfg, store)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -698,7 +743,7 @@ func TestWatchCycle_FreshStateLeavesClosedTicket(t *testing.T) {
 			}
 
 			removeWatchState(t, "closed-test")
-			replay, err := RunWatchCycle("closed-test", cfg, store)
+			replay, err := RunWatchCycle(context.Background(), "closed-test", cfg, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -735,7 +780,7 @@ func TestWatchCycle_NewCloseWithStateLandsOnce(t *testing.T) {
 	commitFile(t, repoDir, "a.go", "package a\n", "["+tk.ID+"] Start the work")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	if _, err := RunWatchCycle("new-close-test", cfg, store); err != nil {
+	if _, err := RunWatchCycle(context.Background(), "new-close-test", cfg, store); err != nil {
 		t.Fatal(err)
 	}
 	jPath, err := JournalPath("new-close-test")
@@ -747,7 +792,7 @@ func TestWatchCycle_NewCloseWithStateLandsOnce(t *testing.T) {
 	}
 
 	commitFile(t, repoDir, "b.go", "package b\n", "Closes: ["+tk.ID+"] Land the work")
-	result, err := RunWatchCycle("new-close-test", cfg, store)
+	result, err := RunWatchCycle(context.Background(), "new-close-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -792,7 +837,7 @@ func TestWatchCycle_FreshStateNoteIsOnlyRecord(t *testing.T) {
 			cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
 
 			commitFile(t, repoDir, "a.go", "package a\n", "Closes: ["+tk.ID+"] First landing")
-			if first, err := RunWatchCycle("note-only-test", cfg, store); err != nil {
+			if first, err := RunWatchCycle(context.Background(), "note-only-test", cfg, store); err != nil {
 				t.Fatal(err)
 			} else if first.Closed != 1 {
 				t.Fatalf("first cycle closed %d, want 1: %v", first.Closed, first.Warnings)
@@ -804,7 +849,7 @@ func TestWatchCycle_FreshStateNoteIsOnlyRecord(t *testing.T) {
 				t.Fatal(err)
 			}
 			commitFile(t, repoDir, "b.go", "package b\n", "Closes: ["+tk.ID+"] Second landing")
-			if second, err := RunWatchCycle("note-only-test", cfg, store); err != nil {
+			if second, err := RunWatchCycle(context.Background(), "note-only-test", cfg, store); err != nil {
 				t.Fatal(err)
 			} else if second.Closed != 1 {
 				t.Fatalf("second cycle closed %d, want 1: %v", second.Closed, second.Warnings)
@@ -838,7 +883,7 @@ func TestWatchCycle_FreshStateNoteIsOnlyRecord(t *testing.T) {
 			}
 
 			removeWatchState(t, "note-only-test")
-			replay, err := RunWatchCycle("note-only-test", cfg, store)
+			replay, err := RunWatchCycle(context.Background(), "note-only-test", cfg, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -902,7 +947,7 @@ func TestWatchCycle_FreshStateLegacyMultiClose(t *testing.T) {
 
 			cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
 			removeWatchState(t, "legacy-multi-test")
-			replay, err := RunWatchCycle("legacy-multi-test", cfg, store)
+			replay, err := RunWatchCycle(context.Background(), "legacy-multi-test", cfg, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -974,7 +1019,7 @@ func TestWatchCycle_FreshStateLegacyCloseDatedAhead(t *testing.T) {
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
 	removeWatchState(t, "legacy-ahead-test")
-	replay, err := RunWatchCycle("legacy-ahead-test", cfg, store)
+	replay, err := RunWatchCycle(context.Background(), "legacy-ahead-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1019,7 +1064,7 @@ func TestWatchCycle_FreshStateOlderLegacyNoteDoesNotBlockClose(t *testing.T) {
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
 	commitFile(t, repoDir, "b.go", "package b\n", "Closes: ["+tk.ID+"] Land the work")
-	result, err := RunWatchCycle("older-legacy-test", cfg, store)
+	result, err := RunWatchCycle(context.Background(), "older-legacy-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1063,7 +1108,7 @@ func TestWatchCycle_LegacyNoteIgnoredWithState(t *testing.T) {
 	commitFile(t, repoDir, "a.go", "package a\n", "["+tk.ID+"] Start the work")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	if _, err := RunWatchCycle("legacy-state-test", cfg, store); err != nil {
+	if _, err := RunWatchCycle(context.Background(), "legacy-state-test", cfg, store); err != nil {
 		t.Fatal(err)
 	}
 	jPath, err := JournalPath("legacy-state-test")
@@ -1075,7 +1120,7 @@ func TestWatchCycle_LegacyNoteIgnoredWithState(t *testing.T) {
 	}
 
 	commitFile(t, repoDir, "b.go", "package b\n", "Closes: ["+tk.ID+"] Land the work")
-	result, err := RunWatchCycle("legacy-state-test", cfg, store)
+	result, err := RunWatchCycle(context.Background(), "legacy-state-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1125,7 +1170,7 @@ func TestWatchCycle_PartialRefDoesNotClose(t *testing.T) {
 	commitFile(t, repoDir, "a.go", "package a\n", "Closes: ["+fragment+"] Landed something")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	result, err := RunWatchCycle("partial-test", cfg, store)
+	result, err := RunWatchCycle(context.Background(), "partial-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1184,7 +1229,7 @@ func TestWatchCycle_AutoCloseSkipsEpic(t *testing.T) {
 	commitFile(t, repoDir, "fix.go", "package fix\n", "Closes: ["+epic.ID+"] Landed it")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	result, err := RunWatchCycle("epic-test", cfg, store)
+	result, err := RunWatchCycle(context.Background(), "epic-test", cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1230,7 +1275,7 @@ func TestWatchCycle_AutoCloseSkipsUnserializableBranch(t *testing.T) {
 	commitFile(t, repoDir, "fix.go", "package fix\n", "Closes: ["+tk.ID+"] Landed on an odd branch")
 
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	if _, err := RunWatchCycle("odd-branch-test", cfg, store); err != nil {
+	if _, err := RunWatchCycle(context.Background(), "odd-branch-test", cfg, store); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1267,7 +1312,7 @@ func TestWatchCycle_TraversingProjectName(t *testing.T) {
 	escaped := filepath.Join(home, ".ticket", "state", "../../elsewhere")
 
 	cfg := project.ProjectConfig{Path: t.TempDir(), AutoLink: true}
-	_, err := RunWatchCycle("../../elsewhere", cfg, nil)
+	_, err := RunWatchCycle(context.Background(), "../../elsewhere", cfg, nil)
 	if err == nil {
 		t.Fatal("RunWatchCycle accepted a traversing project name")
 	}
@@ -1416,7 +1461,7 @@ func headSHA(t *testing.T, repoDir string) string {
 func watchCycle(t *testing.T, name string, repoDir string, store ticket.Store, closed int) {
 	t.Helper()
 	cfg := project.ProjectConfig{Path: repoDir, AutoLink: true, AutoClose: true}
-	result, err := RunWatchCycle(name, cfg, store)
+	result, err := RunWatchCycle(context.Background(), name, cfg, store)
 	if err != nil {
 		t.Fatal(err)
 	}

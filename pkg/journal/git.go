@@ -1,7 +1,9 @@
 package journal
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -25,17 +27,26 @@ type GitCommit struct {
 // If lastSHA is provided, returns commits after that SHA. If lastSHA is empty
 // or the SHA range fails (history rewrite), falls back to --since=registeredAt.
 func CollectCommits(repoPath, lastSHA, registeredAt string) ([]GitCommit, error) {
+	return collectCommitsTo(repoPath, lastSHA, registeredAt, "HEAD")
+}
+
+// collectCommitsTo is CollectCommits walking the history of tip rather than
+// HEAD.
+func collectCommitsTo(repoPath, lastSHA, registeredAt, tip string) ([]GitCommit, error) {
 	args := []string{"-C", repoPath, "log", "--reverse", "--pretty=format:%H%x1f%cI%x1f%an%x1f%B%x1e"}
 	if strings.TrimSpace(lastSHA) != "" {
-		args = append(args, fmt.Sprintf("%s..HEAD", strings.TrimSpace(lastSHA)))
-	} else if strings.TrimSpace(registeredAt) != "" {
-		args = append(args, "--since="+strings.TrimSpace(registeredAt))
+		args = append(args, fmt.Sprintf("%s..%s", strings.TrimSpace(lastSHA), tip))
+	} else {
+		if strings.TrimSpace(registeredAt) != "" {
+			args = append(args, "--since="+strings.TrimSpace(registeredAt))
+		}
+		args = append(args, tip)
 	}
 
 	out, err := exec.Command("git", args...).Output()
 	if err != nil {
 		if strings.TrimSpace(lastSHA) != "" {
-			return CollectCommits(repoPath, "", registeredAt)
+			return collectCommitsTo(repoPath, "", registeredAt, tip)
 		}
 		return nil, fmt.Errorf("git log failed at %s: %v", repoPath, err)
 	}
@@ -59,6 +70,82 @@ func CollectCommits(repoPath, lastSHA, registeredAt string) ([]GitCommit, error)
 		})
 	}
 	return commits, nil
+}
+
+// LandedCommits is CollectCommits over the history that lands tickets in
+// repoPath (see landingTip), for the watch cycle and for tk recompute, which
+// rebuilds the journal the cycle appends to and so has to walk the same
+// commits. Only the watch cycle fetches: a commit recorded in the journal is
+// one the cycle skips, so recompute walks the upstream as last fetched and
+// leaves whatever a fetch would bring in for the cycle to journal and land. ok
+// is false, with warning saying why, when the checkout has no pushed history
+// to walk; warning alone is a failed fetch.
+func LandedCommits(ctx context.Context, repoPath, lastSHA, registeredAt string, fetch bool) (commits []GitCommit, warning string, ok bool, err error) {
+	tip, warning, ok := landingTip(ctx, repoPath, fetch)
+	if !ok {
+		return nil, warning, false, nil
+	}
+	commits, err = collectCommitsTo(repoPath, lastSHA, registeredAt, tip)
+	return commits, warning, true, err
+}
+
+// landingTip is the ref whose history lands tickets in repoPath: the
+// checked-out branch's remote-tracking upstream, fetched first when fetch is
+// set, so a commit lands once it is pushed — from this checkout or any other,
+// while this one's branch is behind — and never while it is only local. The
+// fetch updates remote-tracking refs alone; the working tree and the local
+// branch are not touched.
+//
+// A repository with no remote has nowhere to push, so it lands from HEAD as it
+// always has. Nothing lands (ok false), and the warning says why, when the
+// remotes cannot be listed or the branch has no upstream under refs/remotes/ —
+// one tracking a local branch included, whose commits are no more pushed than
+// HEAD's. A failed fetch is a warning, and the upstream as the last fetch left
+// it is walked.
+func landingTip(ctx context.Context, repoPath string, fetch bool) (tip, warning string, ok bool) {
+	out, err := exec.Command("git", "-C", repoPath, "remote").Output()
+	if err != nil {
+		return "", fmt.Sprintf("git remote failed (%v), so no commit is known to be pushed and none lands", err), false
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return "HEAD", "", true
+	}
+	out, err = exec.Command("git", "-C", repoPath, "rev-parse", "--symbolic-full-name", "@{u}").Output()
+	upstream := strings.TrimSpace(string(out))
+	if err != nil || !strings.HasPrefix(upstream, "refs/remotes/") {
+		return "", "the checked-out branch has no upstream on a remote, so no commit is known to be pushed and none lands; set one with git branch --set-upstream-to", false
+	}
+	if !fetch {
+		return upstream, "", true
+	}
+	if out, err := RemoteGit(ctx, repoPath, "fetch", "--quiet"); err != nil {
+		warning = fmt.Sprintf("git fetch failed, landing from the upstream as last fetched (%s)", ticket.SanitizeControl(strings.TrimSpace(string(out))))
+	}
+	return upstream, warning, true
+}
+
+// remoteGitTimeout bounds one git command that talks to a remote.
+const remoteGitTimeout = time.Minute
+
+// RemoteGit runs git -C dir with args for a command that talks to a remote — a
+// fetch or a push — and returns its combined output. One machine runs every
+// sync and journal cycle in a single loop, so a remote that hangs or asks for
+// credentials would stall the store's sync and every project's landings: the
+// command never prompts, is killed at remoteGitTimeout or when ctx ends, and
+// stops waiting on a transport child still holding its output soon after. The
+// error from a command killed that way wraps the context's: one that ran out
+// its time is context.DeadlineExceeded.
+func RemoteGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, remoteGitTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.CombinedOutput()
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("%w (%w)", ctx.Err(), err)
+	}
+	return out, err
 }
 
 // A ref carries an optional single `project/` prefix: the central store
