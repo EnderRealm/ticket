@@ -332,6 +332,63 @@ func TestQueryAndShowCarryTextBesideHeadings(t *testing.T) {
 	}
 }
 
+func TestQueryCarriesActionReceipts(t *testing.T) {
+	store := centralStore(t, "q-actions")
+	for _, id := range []string{"q-work", "q-weft", "q-none"} {
+		tk := &ticket.Ticket{ID: id, Status: ticket.StatusOpen, Type: ticket.TypeFeature, Created: time.Now(), Title: "Item " + id, Body: "\n"}
+		if err := store.Create(tk); err != nil {
+			t.Fatalf("Create %s: %v", id, err)
+		}
+	}
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	for _, req := range []ticket.ActionRequest{
+		{ID: "q-work", ActionID: "observe-1", Note: "Seen."},
+		{ID: "q-work", ActionID: "work-land-r1", Note: "Landed.", Transition: ticket.TransitionLand, Commit: commit},
+		{ID: "q-weft", ActionID: "weft-land-r2", Note: "Landed.", Transition: ticket.TransitionLand, Commit: commit},
+	} {
+		if _, err := ticket.ApplyAction(store, req); err != nil {
+			t.Fatalf("ApplyAction %s on %s: %v", req.ActionID, req.ID, err)
+		}
+	}
+	stored, err := store.Get("q-work")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rows := captureQuery(t)
+
+	actions, ok := rows["q-work"]["actions"].([]any)
+	if !ok || len(actions) != 2 {
+		t.Fatalf("q-work actions = %v, want two receipts", rows["q-work"]["actions"])
+	}
+	for i, a := range actions {
+		got := a.(map[string]any)
+		r := stored.Actions[i]
+		want := map[string]any{"id": r.ID, "kind": string(r.Kind), "at": r.At, "outcome": r.Outcome, "source": r.Source}
+		if r.Commit != "" {
+			want["commit"] = r.Commit
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("q-work actions[%d] = %v, want %v", i, got, want)
+		}
+	}
+	if got := actions[1].(map[string]any)["commit"]; got != commit {
+		t.Errorf("land receipt commit = %v, want %s", got, commit)
+	}
+	if v, ok := rows["q-none"]["actions"]; ok {
+		t.Errorf("q-none carries actions = %v, want the key absent", v)
+	}
+
+	landed := captureQuery(t, `any(.actions[]?; .id | startswith("work-land-"))`)
+	if len(landed) != 1 || landed["q-work"] == nil {
+		var ids []string
+		for id := range landed {
+			ids = append(ids, id)
+		}
+		t.Errorf("work-land filter matched %v, want q-work alone", ids)
+	}
+}
+
 // The body fields belong to query: frontier --json shares ticketJSON but its
 // rows stay metadata.
 func TestFrontierJSONCarriesNoBody(t *testing.T) {
@@ -384,13 +441,13 @@ func callTool(t *testing.T, session *gomcp.ClientSession, name string, args map[
 	return decoded
 }
 
-func captureQuery(t *testing.T) map[string]map[string]any {
+func captureQuery(t *testing.T, args ...string) map[string]map[string]any {
 	t.Helper()
 	oldStdout := os.Stdout
 	r, w, _ := os.Pipe()
 	os.Stdout = w
 
-	err := runQuery(queryCmd, nil)
+	err := runQuery(queryCmd, args)
 
 	w.Close()
 	os.Stdout = oldStdout

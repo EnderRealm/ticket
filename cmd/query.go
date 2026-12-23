@@ -28,9 +28,10 @@ JSON fields: id, status, abandoned, type, workflow_kind, priority, title,
   claim (owner, machine, claimed_at, expires, live: whether it holds now),
   description, design, acceptance_criteria, test_results,
   notes[] (timestamp, text; every note, oldest first),
+  actions[] (id, kind, at, outcome, commit, source; every receipt, oldest first),
   plus any custom extra fields (flattened to top level)
-An empty body section's key is omitted, and so are attachments and claim when
-there are none. workflow_kind is always present:
+An empty body section's key is omitted, and so are attachments, claim and
+actions when there are none. workflow_kind is always present:
 coding when the ticket stores none.
 
 The body fields are the ones ticket_show carries, split the same way, and no
@@ -76,6 +77,7 @@ type ticketJSON struct {
 	Acceptance   string            `json:"acceptance_criteria,omitempty"`
 	TestResults  string            `json:"test_results,omitempty"`
 	Notes        []noteJSON        `json:"notes,omitempty"`
+	Actions      []actionJSON      `json:"actions,omitempty"`
 	Outputs      map[string]string `json:"outputs,omitempty"`
 	DepCargo     map[string]string `json:"dep_cargo,omitempty"`
 	LastTest     *ticket.TestRow   `json:"last_test,omitempty"`
@@ -89,6 +91,17 @@ type ticketJSON struct {
 type noteJSON struct {
 	Timestamp string `json:"timestamp"`
 	Text      string `json:"text"`
+}
+
+// actionJSON is a receipt as query carries it: what the action was and did,
+// without the digest its replay is judged by.
+type actionJSON struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	At      string `json:"at"`
+	Outcome string `json:"outcome"`
+	Commit  string `json:"commit,omitempty"`
+	Source  string `json:"source"`
 }
 
 func (j ticketJSON) MarshalJSON() ([]byte, error) {
@@ -145,8 +158,8 @@ func toTicketJSON(t *ticket.Ticket) ticketJSON {
 }
 
 // toQueryJSON adds the body fields and the last test and mark, under the keys and in the
-// shape ticket_show carries them. `tk frontier --json` stays on toTicketJSON: its rows are
-// metadata, like ticket_list's.
+// shape ticket_show carries them, and the action receipts without their digests. `tk
+// frontier --json` stays on toTicketJSON: its rows are metadata, like ticket_list's.
 func toQueryJSON(t *ticket.Ticket) ticketJSON {
 	j := toTicketJSON(t)
 	j.How, j.Commands, j.Machine = t.How, t.Commands, t.Machine
@@ -157,6 +170,16 @@ func toQueryJSON(t *ticket.Ticket) ticketJSON {
 		j.Notes = append(j.Notes, noteJSON{
 			Timestamp: n.Timestamp.UTC().Format("2006-01-02T15:04:05Z"),
 			Text:      n.Text,
+		})
+	}
+	for _, a := range t.Actions {
+		j.Actions = append(j.Actions, actionJSON{
+			ID:      a.ID,
+			Kind:    string(a.Kind),
+			At:      a.At,
+			Outcome: a.Outcome,
+			Commit:  a.Commit,
+			Source:  a.Source,
 		})
 	}
 	return j
