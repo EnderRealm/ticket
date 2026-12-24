@@ -140,10 +140,11 @@ func isCurrentLockFile(f *os.File, path string) (bool, error) {
 // debugging a stuck writer.
 //
 // A deleted ticket or a removed store leaves its lock files behind, and every
-// throwaway store a test builds adds its own; sweepLocks removes them once
-// they are a day old. A cleaner other than the sweep unlinking a lock file
-// between two processes' opens would still leave them on different inodes
-// until one of them next locks.
+// throwaway store a test builds adds its own; sweepLocks removes a ticket's
+// once it is a day old, and keeps a store's for now (sweepLockEntry). A
+// cleaner other than the sweep unlinking a lock file between two processes'
+// opens would still leave them on different inodes until one of them next
+// locks.
 func (s *FileStore) lockFile(id string) (string, error) {
 	if id == "" || id != filepath.Base(id) {
 		return "", fmt.Errorf("invalid ticket ID %q in %s: %s", id, s.Dir, bareNameHint)
@@ -199,8 +200,9 @@ const (
 	lockSweepInterval = time.Hour
 	// lockSweepAge is how old a lock file has to be before the sweep removes
 	// it. A lock file is never written, so its modification time is when it was
-	// created: the sweep removes the locks of live stores as well as gone ones,
-	// and a live store's is recreated on its next use.
+	// created: the sweep removes the ticket locks of live stores as well as gone
+	// ones, and a live store's is recreated on its next use. Store locks are
+	// kept however old (sweepLockEntry).
 	lockSweepAge = 24 * time.Hour
 	// lockSweepLease is how long a claimed sweep that has not finished keeps
 	// other processes from sweeping. A short-lived CLI that claims the sweep
@@ -261,10 +263,11 @@ func claimLockSweep(locks string) bool {
 	return os.Chtimes(marker, leased, leased) == nil
 }
 
-// sweepLocks removes the lock files older than lockSweepAge that no process
-// holds, and the store lock holder records of processes that have exited, and
-// reports whether it read the whole directory. Best effort: a file it cannot
-// judge is left for the next sweep.
+// sweepLocks removes the ticket lock files older than lockSweepAge that no
+// process holds, and the store lock holder records of processes that have
+// exited, and reports whether it read the whole directory; it keeps every
+// store lock file (sweepLockEntry). Best effort: a file it cannot judge is
+// left for the next sweep.
 func sweepLocks(locks string) bool {
 	dir, err := os.Open(locks)
 	if err != nil {
@@ -287,9 +290,28 @@ func sweepLocks(locks string) bool {
 
 // sweepLockEntry removes one entry of the locks directory if sweepLocks
 // should.
+//
+// A store lock is kept however old. A process whose locking predates the
+// sweep (b3928cd) — a long-lived `tk serve`, or shuttle while it links an
+// older pkg/ticket — keeps one descriptor on each store lock it has used and
+// never checks it against the path (isCurrentLockFile). Were the file
+// removed, that process would go on locking the removed inode while every
+// newer one locks the file the path names, and the store-wide snapshot and
+// validation that central.write runs under the lock would exclude nothing
+// between them. The sweep cannot see such a descriptor: it holds no flock
+// while idle and writes no holder record, and nothing about the store, not
+// even its directory being gone, says that no such process still runs. So
+// store lock files accumulate, one per store ever opened, until removal
+// returns under ticket/sweep-store-lock-6c45, once every pkg/ticket consumer
+// on the machine re-checks lock file identity (shuttle/bump-pkg-ticket-7987).
+// Ticket locks keep the age rule: an older process opens them afresh on each
+// call rather than caching one.
 func sweepLockEntry(locks string, e fs.DirEntry) {
 	name := e.Name()
 	path := filepath.Join(locks, name)
+	if isStoreLock(name) {
+		return
+	}
 	if strings.HasSuffix(name, ".lock") {
 		if info, err := e.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) >= lockSweepAge {
 			removeUnheldLockFile(path)
@@ -319,6 +341,13 @@ func removeUnheldLockFile(path string) {
 	if current, _ := isCurrentLockFile(f, path); current {
 		os.Remove(path)
 	}
+}
+
+// isStoreLock reports whether a locks directory entry is a store lock
+// (central.lockPath) rather than a ticket lock (lockFile), whose name always
+// carries a dash between the store hash and the ticket ID.
+func isStoreLock(name string) bool {
+	return strings.HasSuffix(name, storeLockSuffix) && !strings.Contains(name, "-")
 }
 
 // mutateRetries bounds the fallback path's re-reads. A store outside this

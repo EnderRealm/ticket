@@ -581,9 +581,9 @@ func deadPid(t *testing.T) int {
 }
 
 // Lock files outlive the stores they were made for. A process's first lock in
-// a locks directory sweeps the lock files nothing has touched in a day, and the
-// holder records of processes that have exited, so the directory does not grow
-// with every store ever opened.
+// a locks directory sweeps the ticket lock files nothing has touched in a day,
+// and the holder records of processes that have exited, so the directory does
+// not grow with every ticket ever locked.
 func TestLockFilesOfGoneStoresAreSwept(t *testing.T) {
 	cache := sandboxCache(t)
 	locks := filepath.Join(cache, "tk", "locks")
@@ -592,7 +592,6 @@ func TestLockFilesOfGoneStoresAreSwept(t *testing.T) {
 	}
 	gone := filepath.Join(locks, "0123456789ab")
 	stale := []string{
-		gone + ".store.lock",
 		gone + "-gone-0001.lock",
 		gone + ".store.holder." + strconv.Itoa(deadPid(t)),
 	}
@@ -701,8 +700,10 @@ func waitBlockedInLockTicket(t *testing.T) {
 }
 
 // The same for the store lock, whose descriptor a process keeps between
-// holds: once the sweep has removed the file, the cached descriptor is on a
-// file no other process will open, and taking the flock on it excludes nobody.
+// holds: once the file is removed, the cached descriptor is on a file no
+// other process will open, and taking the flock on it excludes nobody. The
+// sweep keeps store locks for now (sweepLockEntry); a cleaner other than it
+// can still remove one.
 func TestStoreLockFollowsItsFileWhenSwept(t *testing.T) {
 	orig := storeLockTimeout
 	storeLockTimeout = 200 * time.Millisecond
@@ -740,9 +741,9 @@ func TestStoreLockFollowsItsFileWhenSwept(t *testing.T) {
 func TestLockSweepKeepsWhatIsInUse(t *testing.T) {
 	locks := t.TempDir()
 	old := time.Now().Add(-2 * lockSweepAge)
-	held := filepath.Join(locks, "held.store.lock")
-	recent := filepath.Join(locks, "recent.store.lock")
-	live := filepath.Join(locks, "held.store.holder."+strconv.Itoa(os.Getpid()))
+	held := filepath.Join(locks, "0123456789ab-held-0001.lock")
+	recent := filepath.Join(locks, "0123456789ab-recent-0001.lock")
+	live := filepath.Join(locks, "0123456789ab.store.holder."+strconv.Itoa(os.Getpid()))
 	for _, p := range []string{held, recent, live} {
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -809,7 +810,7 @@ func TestUnfinishedLockSweepHoldsOffOthersOnlyForItsLease(t *testing.T) {
 	}
 	sweptBy := func(start func()) {
 		t.Helper()
-		stale := filepath.Join(locks, fmt.Sprintf("stale-%d.store.lock", time.Now().UnixNano()))
+		stale := filepath.Join(locks, fmt.Sprintf("stale-%d.lock", time.Now().UnixNano()))
 		if err := os.WriteFile(stale, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -852,4 +853,86 @@ func TestUnfinishedLockSweepHoldsOffOthersOnlyForItsLease(t *testing.T) {
 
 	setMarker(time.Now().Add(-2 * lockSweepInterval))
 	sweptBy(func() { startLockSweep(locks) })
+}
+
+// A process built before the sweep keeps one descriptor per store lock and
+// never checks it against the path. While the store exists, the sweep must
+// leave that file in place however old it is, or the old process locks a
+// removed inode while every newer one locks the file the path names.
+func TestStoreLockOfALiveStoreOutlivesTheSweep(t *testing.T) {
+	sandboxCache(t)
+	_, ms := centralFixture(t, true)
+	path, err := centralForMulti(ms).lockPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, err := openLockFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cached.Close()
+	old := time.Now().Add(-2 * lockSweepAge)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	sweepLocks(filepath.Dir(path))
+	held, err := cached.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("the sweep removed the lock file of a store that still exists: %v", err)
+	}
+	if !os.SameFile(held, named) {
+		t.Fatal("the lock file the path names is not the one the cached descriptor holds")
+	}
+}
+
+// The same once the store's directory is gone, as when it is removed or its
+// volume is unmounted: the directory can come back at the same path while the
+// older process still runs, so its absence is no sign the descriptor is idle.
+// A ticket lock as old beside it is still removed.
+func TestStoreLockOfAGoneStoreOutlivesTheSweep(t *testing.T) {
+	sandboxCache(t)
+	root, ms := centralFixture(t, true)
+	path, err := centralForMulti(ms).lockPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, err := openLockFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cached.Close()
+	ticketLock := strings.TrimSuffix(path, storeLockSuffix) + "-gone-0001.lock"
+	if err := os.WriteFile(ticketLock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * lockSweepAge)
+	for _, p := range []string{path, ticketLock} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sweepLocks(filepath.Dir(path))
+	held, err := cached.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("the sweep removed the lock file of a store whose directory is gone: %v", err)
+	}
+	if !os.SameFile(held, named) {
+		t.Fatal("the lock file the path names is not the one the cached descriptor holds")
+	}
+	if _, err := os.Lstat(ticketLock); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("an old unheld ticket lock survived the sweep: %v", err)
+	}
 }

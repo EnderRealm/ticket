@@ -52,10 +52,10 @@ type storeLockState struct {
 
 // storeLocks is the process-wide registry of store locks, keyed by lock file
 // path. One descriptor per store per process, opened on first use and kept
-// between holds. The sweep (sweepLocks) may remove the file while no process
-// holds it, so the descriptor is checked against the path each time the flock
-// is newly taken, and reopened when the file it names is gone
-// (storeLockState.flock).
+// between holds. The sweep keeps every store lock for now (sweepLockEntry),
+// but a cleaner other than it may remove the file while no process holds it,
+// so the descriptor is checked against the path each time the flock is newly
+// taken, and reopened when the file it names is gone (storeLockState.flock).
 var storeLocks = struct {
 	sync.Mutex
 	held map[string]*storeLockState
@@ -385,8 +385,11 @@ func (c *central) lockPath() (string, error) {
 		return "", err
 	}
 	key := sha256.Sum256([]byte(abs))
-	return filepath.Join(locks, hex.EncodeToString(key[:6])+".store.lock"), nil
+	return filepath.Join(locks, hex.EncodeToString(key[:6])+storeLockSuffix), nil
 }
+
+// storeLockSuffix ends a store lock's file name, after the store hash.
+const storeLockSuffix = ".store.lock"
 
 // sameCentral reports whether two boundaries are one store, by lock file —
 // the canonical identity every other decision about the store is keyed on.
