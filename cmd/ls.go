@@ -173,8 +173,10 @@ func lsListing(allProjects bool, parentArg string) ([]*ticket.Ticket, func(*tick
 	return tickets, blocked, nil
 }
 
-// lsHostedListing is lsListing off the server's graph. Membership under
-// --parent is the server's, answered by ticket_list over every namespace.
+// lsHostedListing is lsListing off the server's graph, read once. Under
+// --parent the graph is read in full and the server resolves the parent on
+// that reading, so the epic's own row, off the same reading as the rows, says
+// which tickets are its children.
 func lsHostedListing(allProjects bool, parentArg string) ([]*ticket.Ticket, func(*ticket.Ticket) bool, error) {
 	ns := ""
 	if allProjects {
@@ -188,17 +190,28 @@ func lsHostedListing(allProjects bool, parentArg string) ([]*ticket.Ticket, func
 		}
 		ns = scope
 	}
-	rows, err := hosted.graph()
+	var rows []remoteTicket
+	var parentID string
+	var err error
+	if parentArg != "" {
+		rows, parentID, err = hosted.parentGraph(ns, parentArg)
+	} else {
+		rows, err = hosted.graph()
+	}
 	if err != nil {
 		return nil, nil, err
 	}
+	var parent *remoteTicket
 	var graph, tickets []*ticket.Ticket
-	for _, row := range rows {
+	for i, row := range rows {
 		graph = append(graph, row.ticket(row.ID))
 		if rowNS, bare := ticket.ParseNamespacedID(row.ID); allProjects {
 			tickets = append(tickets, row.ticket(row.ID))
 		} else if rowNS == ns {
 			tickets = append(tickets, row.ticket(bare))
+		}
+		if parentID != "" && row.ID == parentID {
+			parent = &rows[i]
 		}
 	}
 	// Dependencies are read relative to the ticket holding them, so the
@@ -211,19 +224,14 @@ func lsHostedListing(allProjects bool, parentArg string) ([]*ticket.Ticket, func
 	}
 
 	if parentArg != "" {
-		var list struct {
-			Tickets []remoteTicket `json:"tickets"`
-			Parent  struct {
-				ID            string `json:"id"`
-				ChildrenTotal int    `json:"children_total"`
-			} `json:"parent"`
+		if parent == nil {
+			return nil, nil, fmt.Errorf("tk server %s did not resolve --parent %s to a ticket in its graph", hosted.server, parentArg)
 		}
-		args := map[string]any{"parent": hostedRef(ns, parentArg), "all_projects": true, "include_closed": true, "limit": 0}
-		if err := hosted.call("ticket_list", args, &list); err != nil {
-			return nil, nil, err
+		if parent.Type != string(ticket.TypeEpic) {
+			return nil, nil, fmt.Errorf("--parent %s is type %s, not an epic", parentID, parent.Type)
 		}
 		member := map[string]bool{}
-		for _, c := range list.Tickets {
+		for _, c := range parent.Children {
 			member[c.ID] = true
 		}
 		var kept []*ticket.Ticket
@@ -232,8 +240,8 @@ func lsHostedListing(allProjects bool, parentArg string) ([]*ticket.Ticket, func
 				kept = append(kept, t)
 			}
 		}
-		if len(kept) < list.Parent.ChildrenTotal {
-			fmt.Fprintf(os.Stderr, "children of %s: %d across namespaces, %d in %s (--all-projects lists them all)\n", list.Parent.ID, list.Parent.ChildrenTotal, len(kept), ns)
+		if len(kept) < parent.ChildrenTotal {
+			fmt.Fprintf(os.Stderr, "children of %s: %d across namespaces, %d in %s (--all-projects lists them all)\n", parentID, parent.ChildrenTotal, len(kept), ns)
 		}
 		tickets = kept
 	}

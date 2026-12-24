@@ -185,6 +185,23 @@ when the holder exits.
 The whole graph off one reading: `snapshot`, `complete`, `namespaces`, `diagnostics` and
 `tickets`, every ticket as a `ticket_list` row.
 
+`GET /api/graph?full=true` is the same reading with every ticket in full: each row is what
+`ticket_show` returns for it with `notes_limit: 0` — the body sections, every note, the
+`precondition`, `audit` and, for an epic, `children`, `children_total` and `counts` — so a
+consumer rebuilds the graph from one request rather than one `ticket_show` per ticket, and
+every row, `snapshot` and `complete` come off the same snapshot. Rows are in the same order as
+without it. `full` is `true` or `false` (`1` and `0` too); a value that is not a boolean is
+`400 bad_request`.
+
+`GET /api/graph?parent=<id>&project=<ns>` resolves `parent` on the same reading, by the rules
+`tk ls --parent` uses locally: a qualified ID exactly, or a bare one in `project` exactly and
+then as a fragment. The response carries `parent`, the qualified ID it resolved to, beside the
+rows, so a client decides membership off the epic's full row (with `full=true`) and the rows
+the same snapshot gave. A parent that resolves to nothing is `404 not_found`; an ambiguous
+fragment, an ID two files claim, and an ID in a namespace that could not be read are
+`422 refused`, each with the text a local run prints. `parent` need not be an epic: the
+caller checks the row's `type`.
+
 ### `GET /api/audit`
 
 `tk audit --json`'s report over the whole store: `violations`, `epic_status`, `content`,

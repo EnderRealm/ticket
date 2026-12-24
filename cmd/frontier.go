@@ -131,8 +131,8 @@ func localFrontier(cmd *cobra.Command) ([]*ticket.Ticket, error) {
 }
 
 // hostedFrontier is the server's frontier, computed over its whole store and
-// narrowed the same way. A frontier row is metadata only, so --json reads each
-// ticket in full for the fields a local row carries.
+// narrowed the same way. A frontier row is metadata only, so --json asks for
+// the rows in full, for the fields a local row carries, off the same reading.
 func hostedFrontier(cmd *cobra.Command) ([]*ticket.Ticket, error) {
 	args := map[string]any{"all_projects": true}
 	if projectFlag != "" {
@@ -147,6 +147,9 @@ func hostedFrontier(cmd *cobra.Command) ([]*ticket.Ticket, error) {
 		}
 		args["parent"] = v
 	}
+	if jsonOutput {
+		args["full"] = true
+	}
 	var res struct {
 		Tickets []remoteTicket `json:"tickets"`
 	}
@@ -155,13 +158,6 @@ func hostedFrontier(cmd *cobra.Command) ([]*ticket.Ticket, error) {
 	}
 	var tickets []*ticket.Ticket
 	for _, row := range res.Tickets {
-		if jsonOutput {
-			full, err := hosted.show(row.ID)
-			if err != nil {
-				return nil, err
-			}
-			row = full
-		}
 		tickets = append(tickets, row.ticket(row.ID))
 	}
 	return tickets, nil

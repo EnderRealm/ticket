@@ -13,11 +13,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -732,54 +735,6 @@ func TestHostedCLIUnavailable(t *testing.T) {
 		}
 	}
 
-	// A server that fails one read of a listing and stops answering the
-	// rest: the listing fails on that read, starts no more, and does not
-	// wait out the request timeout on the ones in flight.
-	var shows atomic.Int32
-	release := make(chan struct{})
-	stalling := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// net/http watches for the client going away only once the body is
-		// read.
-		io.Copy(io.Discard, r.Body)
-		switch r.URL.Path {
-		case "/api/status":
-			fmt.Fprint(w, `{"namespaces":["alpha"]}`)
-		case "/api/graph":
-			var rows []string
-			for i := range 40 {
-				rows = append(rows, fmt.Sprintf(`{"id":"alpha/alpha-%04d"}`, i))
-			}
-			fmt.Fprintf(w, `{"tickets":[%s]}`, strings.Join(rows, ","))
-		case "/api/ticket_show":
-			if shows.Add(1) == 1 {
-				http.Error(w, `{"error":"store unreadable","kind":"unavailable"}`, http.StatusServiceUnavailable)
-				return
-			}
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
-		}
-	}))
-	t.Cleanup(stalling.Close)
-	t.Cleanup(func() { close(release) })
-	home := t.TempDir()
-	writeClientConfig(t, home, project.Config{Server: stalling.URL, Projects: map[string]project.ProjectConfig{"alpha": {Path: main}}})
-	if err := os.WriteFile(filepath.Join(home, ".ticket", "server-token"), []byte("alice-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	r := tk(t, home, main, nil, "query")
-	if r.code == 0 || !strings.Contains(r.stderr, "store unreadable") {
-		t.Errorf("a listing with a failed read exited %d: %s", r.code, r.stderr)
-	}
-	if elapsed := time.Since(start); elapsed > 20*time.Second {
-		t.Errorf("the listing took %s after its first read failed", elapsed)
-	}
-	if n := shows.Load(); n > hostedReads {
-		t.Errorf("%d reads started; none should start after the first failed, at most %d in flight", n, hostedReads)
-	}
-
 	// An explicit isolated store keeps working, and never contacts
 	// production even when the machine's config names a server.
 	var contacted atomic.Int32
@@ -788,7 +743,7 @@ func TestHostedCLIUnavailable(t *testing.T) {
 		http.Error(w, `{"error":"production","kind":"unavailable"}`, http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(recorder.Close)
-	home = t.TempDir()
+	home := t.TempDir()
 	writeClientConfig(t, home, project.Config{Server: recorder.URL})
 	if err := os.WriteFile(filepath.Join(home, ".ticket", "server-token"), []byte("alice-token"), 0o600); err != nil {
 		t.Fatal(err)
@@ -812,6 +767,149 @@ func TestHostedCLIUnavailable(t *testing.T) {
 	}
 	if n := contacted.Load(); n != 0 {
 		t.Errorf("the isolated store contacted the configured server %d times", n)
+	}
+}
+
+// TestHostedCLIListingsReadOnce holds each hosted listing to one read of the
+// server: every row it prints comes off one snapshot, as a local listing's
+// do, so a ticket another client deletes once that read is answered cannot
+// fail the listing.
+func TestHostedCLIListingsReadOnce(t *testing.T) {
+	f := newHostedFixture(t)
+	f.seedProjects()
+	// A child of alpha's epic in beta, so a project-scoped --parent listing
+	// hides one and says so.
+	f.seed("beta", &ticket.Ticket{ID: "beta-c001", Title: "Beta child", Parent: "alpha/alpha-e001"})
+
+	// The client reaches the server through a proxy that records every read
+	// but /api/status, which only resolves the project, and runs afterRead,
+	// once, when the first such read has been answered and before the client
+	// receives it.
+	var (
+		mu        sync.Mutex
+		reads     []string
+		afterRead func()
+	)
+	target, err := url.Parse(f.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if resp.Request.URL.Path == "/api/status" {
+			return nil
+		}
+		mu.Lock()
+		reads = append(reads, resp.Request.Method+" "+resp.Request.URL.RequestURI())
+		hook := afterRead
+		afterRead = nil
+		mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		return nil
+	}
+	front := httptest.NewServer(proxy)
+	t.Cleanup(front.Close)
+	direct := f.url
+	f.url = front.URL
+	dir := checkout(t, "alice alpha")
+	alice := f.client("alice-token", map[string]string{"alpha": dir}, project.Config{})
+	f.url = direct
+	readsOf := func(args []string) []string {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		got := reads
+		reads = nil
+		if len(got) != 1 {
+			t.Errorf("tk %s made %d reads of the server, want 1: %v", strings.Join(args, " "), len(got), got)
+		}
+		return got
+	}
+
+	for _, args := range [][]string{
+		{"query"},
+		{"query", "--all-projects"},
+		{"ls"},
+		{"ls", "--all-projects"},
+		{"frontier", "--json"},
+		{"frontier", "--json", "--parent", "alpha/alpha-e001"},
+		{"frontier"},
+	} {
+		f.same(alice, dir, "alpha", args...)
+		readsOf(args)
+	}
+	// --parent: the parent is resolved, and the membership and the line
+	// saying a child is hidden come, off the same read as the rows. A
+	// fragment resolves and an ambiguous one is refused, as locally.
+	sameRun := func(args []string, code int) {
+		t.Helper()
+		got := tk(t, alice, dir, nil, args...)
+		want := tk(t, f.serviceHome, f.serviceRepo["alpha"], nil, args...)
+		if got.code != code || got.code != want.code || got.stdout != want.stdout || got.stderr != want.stderr {
+			t.Errorf("tk %s: hosted run differs from the local store, or does not exit %d\nhosted (exit %d):\n%s%s\nlocal (exit %d):\n%s%s", strings.Join(args, " "), code, got.code, got.stdout, got.stderr, want.code, want.stdout, want.stderr)
+		}
+		readsOf(args)
+	}
+	for _, args := range [][]string{
+		{"ls", "--all", "--parent", "alpha-e001"},
+		{"ls", "--all", "--parent", "e001"},
+		{"ls", "--all-projects", "--all", "--parent", "alpha/alpha-e001"},
+	} {
+		sameRun(args, 0)
+	}
+	sameRun([]string{"ls", "--all", "--parent", "a00"}, 1)
+	if got := tk(t, alice, dir, nil, "ls", "--parent", "alpha-a001"); got.code != 1 || !strings.Contains(got.stderr, "--parent alpha/alpha-a001 is type feature, not an epic") {
+		t.Errorf("ls --parent of a leaf exited %d: %s", got.code, got.stderr)
+	}
+	if got := tk(t, alice, dir, nil, "ls", "--parent", "alpha-nope"); got.code != 1 || !strings.Contains(got.stderr, "ticket alpha/alpha-nope not found") {
+		t.Errorf("ls --parent of a missing epic exited %d: %s", got.code, got.stderr)
+	}
+	mu.Lock()
+	reads = nil
+	mu.Unlock()
+
+	// Another client deletes a ticket the listing covers once the listing's
+	// read is answered: the listing prints the ticket as that read held it.
+	for _, args := range [][]string{{"query"}, {"frontier", "--json"}} {
+		mu.Lock()
+		afterRead = func() {
+			if err := f.store("alpha").Delete("alpha-a002"); err != nil {
+				t.Errorf("delete alpha-a002: %v", err)
+			}
+		}
+		mu.Unlock()
+		got := tk(t, alice, dir, nil, args...)
+		if got.code != 0 || !strings.Contains(got.stdout, "alpha-a002") {
+			t.Errorf("tk %s with a ticket deleted under it exited %d:\n%s%s", strings.Join(args, " "), got.code, got.stdout, got.stderr)
+		}
+		readsOf(args)
+		f.seed("alpha", &ticket.Ticket{ID: "alpha-a002", Title: "Alpha frontier", Parent: "alpha-e001"})
+	}
+
+	// An epic ID two files claim is nobody's: --parent naming it is refused
+	// as the duplicate it is, not listed as an epic with no children.
+	epic, err := os.ReadFile(filepath.Join(f.root, "tickets", "alpha", "alpha-e001.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.root, "tickets", "alpha", "alpha-e001-copy.md"), epic, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The local run also warns of the two files, which a hosted client does
+	// not read, so the refusal is compared on its own.
+	refusal := func(stderr string) string {
+		lines := strings.Split(strings.TrimSpace(stderr), "\n")
+		return lines[len(lines)-1]
+	}
+	for _, args := range [][]string{{"ls", "--all", "--parent", "alpha-e001"}, {"ls", "--all", "--parent", "e001"}} {
+		got := tk(t, alice, dir, nil, args...)
+		want := tk(t, f.serviceHome, f.serviceRepo["alpha"], nil, args...)
+		if got.code != 1 || want.code != 1 || got.stdout != want.stdout || refusal(got.stderr) != refusal(want.stderr) || !strings.Contains(got.stderr, "ticket alpha/alpha-e001 is claimed by more than one file") {
+			t.Errorf("tk %s with a duplicated epic: hosted refusal differs from the local store\nhosted (exit %d):\n%s%s\nlocal (exit %d):\n%s%s", strings.Join(args, " "), got.code, got.stdout, got.stderr, want.code, want.stdout, want.stderr)
+		}
+		readsOf(args)
 	}
 }
 

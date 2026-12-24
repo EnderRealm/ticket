@@ -372,16 +372,27 @@ func (a *api) status(w http.ResponseWriter, r *http.Request) {
 // graphJSON is the whole graph off one reading. snapshot is the revision
 // token ticket_list carries under the same name, and each row is a
 // ticket_list row: the qualified ID, the derived status, parent, deps, links
-// and claim among them.
+// and claim among them. With ?full=true each row is the ticket as ticket_show
+// returns it with every note instead, off the same reading. Parent is the
+// qualified ID ?parent resolved to on that reading, when one was asked for.
 type graphJSON struct {
 	Snapshot    string           `json:"snapshot"`
 	Complete    bool             `json:"complete"`
 	Namespaces  []string         `json:"namespaces"`
 	Diagnostics []string         `json:"diagnostics,omitempty"`
+	Parent      string           `json:"parent,omitempty"`
 	Tickets     []json.Marshaler `json:"tickets"`
 }
 
 func (a *api) graph(w http.ResponseWriter, r *http.Request) {
+	full := false
+	if v := r.URL.Query().Get("full"); v != "" {
+		var err error
+		if full, err = strconv.ParseBool(v); err != nil {
+			writeError(w, http.StatusBadRequest, kindBadRequest, fmt.Sprintf("full %q is not true or false", v))
+			return
+		}
+	}
 	snap, ok := a.snapshot(w)
 	if !ok {
 		return
@@ -393,8 +404,30 @@ func (a *api) graph(w http.ResponseWriter, r *http.Request) {
 		Diagnostics: snap.Diagnostics(),
 		Tickets:     make([]json.Marshaler, 0, len(snap.Tickets)),
 	}
-	for _, t := range snap.Tickets {
-		out.Tickets = append(out.Tickets, ticketmcp.Summary(t))
+	// The parent is resolved on the reading the rows come from, by the rules a
+	// local --parent uses, so a fragment, an ambiguous ID, a duplicate and a
+	// namespace that could not be read are answered as they are locally.
+	if parent := r.URL.Query().Get("parent"); parent != "" {
+		id, err := snap.Resolve(r.URL.Query().Get("project"), parent)
+		if err != nil {
+			status, kind := classify(err.Error())
+			writeError(w, status, kind, err.Error())
+			return
+		}
+		out.Parent = id
+	}
+	if full {
+		rows, err := ticketmcp.FullRows(a.live.Store(), snap)
+		if err != nil {
+			log.Printf("server: full graph: %v", err)
+			writeError(w, http.StatusInternalServerError, kindInternal, fmt.Sprintf("audit the ticket graph: %v", err))
+			return
+		}
+		out.Tickets = rows
+	} else {
+		for _, t := range snap.Tickets {
+			out.Tickets = append(out.Tickets, ticketmcp.Summary(t))
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

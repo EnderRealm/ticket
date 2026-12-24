@@ -391,6 +391,135 @@ func TestHostedAPIReadParity(t *testing.T) {
 	}
 }
 
+// Every ticket's full row in one read: GET /api/graph?full=true answers each
+// ticket as ticket_show answers it with every note, off one snapshot whose
+// token and completeness it carries, and ticket_frontier's full rows are the
+// same rows.
+func TestHostedAPIFullGraph(t *testing.T) {
+	root, ms := fixture(t)
+	noted := mk("warp/w-0007", ticket.TypeFeature, ticket.StatusReady, "warp/e-0005")
+	noted.Body = "\nWhat it is for.\n\n## Design\n\nHow it goes.\n\n## Acceptance Criteria\n\n- It builds.\n  verify: make\n"
+	for i := range 25 {
+		noted.Notes = append(noted.Notes, ticket.Note{Timestamp: time.Date(2026, 1, 2, 0, i, 0, 0, time.UTC), Text: fmt.Sprintf("note %d", i)})
+	}
+	// A description with no criteria is an audit finding the row carries.
+	bare := mk("loom/l-0008", ticket.TypeFeature, ticket.StatusReady, "")
+	bare.Body = "\nNo criteria here.\n"
+	for _, tk := range []*ticket.Ticket{noted, bare} {
+		if err := ms.Create(tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := start(t, root, ms)
+
+	full := func() map[string]any {
+		t.Helper()
+		status, body := apiGet(t, srv.url, clientToken, "/api/graph?full=true")
+		if status != http.StatusOK {
+			t.Fatalf("full graph: %d %s", status, body)
+		}
+		return object(t, body)
+	}
+	graph := full()
+	snap, err := srv.live.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if graph["snapshot"] != snap.Revision() || graph["complete"] != false || !strings.Contains(fmt.Sprint(graph["diagnostics"]), "broken-9999.md") {
+		t.Errorf("full graph snapshot %v complete %v diagnostics %v, want %s, false and the broken file", graph["snapshot"], graph["complete"], graph["diagnostics"], snap.Revision())
+	}
+	rows := graph["tickets"].([]any)
+	if len(rows) != len(snap.Tickets) {
+		t.Fatalf("%d rows for %d tickets", len(rows), len(snap.Tickets))
+	}
+	byID := map[string]map[string]any{}
+	for i, r := range rows {
+		row := r.(map[string]any)
+		id := row["id"].(string)
+		byID[id] = row
+		if id != snap.Tickets[i].ID {
+			t.Errorf("row %d is %s, the graph's order has %s", i, id, snap.Tickets[i].ID)
+		}
+		got, _ := json.Marshal(row)
+		shown := mustPost(t, srv.url, clientToken, "ticket_show", map[string]any{"id": id, "notes_limit": 0})
+		want, _ := json.Marshal(shown)
+		if !jsonEqual(t, got, want) {
+			t.Errorf("%s: full row differs from ticket_show\nrow:  %s\nshow: %s", id, got, want)
+		}
+	}
+	w := byID["warp/w-0007"]
+	if notes := w["notes"].([]any); len(notes) != 25 || w["notes_total"] != float64(25) || w["description"] != "What it is for." || !strings.Contains(fmt.Sprint(w["acceptance_criteria"]), "verify: make") {
+		t.Errorf("warp/w-0007 row: %d notes, notes_total %v, description %q, acceptance %q", len(notes), w["notes_total"], w["description"], w["acceptance_criteria"])
+	}
+	if e := byID["warp/e-0005"]; e["children_total"] != float64(2) || !strings.Contains(fmt.Sprint(e["children"]), "warp/w-0007") {
+		t.Errorf("warp/e-0005 row: children_total %v children %v", e["children_total"], e["children"])
+	}
+	if a := byID["loom/l-0008"]["audit"]; !strings.Contains(fmt.Sprint(a), "empty-acceptance") {
+		t.Errorf("loom/l-0008 audit %v, want empty-acceptance", a)
+	}
+
+	// ticket_frontier's full rows are the rows the full graph serves.
+	frontier := mustPost(t, srv.url, clientToken, "ticket_frontier", map[string]any{"all_projects": true, "full": true})
+	if frontier["snapshot"] != graph["snapshot"] || len(frontier["tickets"].([]any)) == 0 {
+		t.Errorf("full frontier: %v", frontier)
+	}
+	for _, r := range frontier["tickets"].([]any) {
+		row := r.(map[string]any)
+		got, _ := json.Marshal(row)
+		want, _ := json.Marshal(byID[row["id"].(string)])
+		if !jsonEqual(t, got, want) {
+			t.Errorf("%s: full frontier row differs from the full graph's\nfrontier: %s\ngraph:    %s", row["id"], got, want)
+		}
+	}
+
+	// A whole store reads complete; a value of full that is not a boolean is
+	// refused.
+	if err := os.Remove(filepath.Join(root, "tickets", "loom", "broken-9999.md")); err != nil {
+		t.Fatal(err)
+	}
+	if g := full(); g["complete"] != true || g["snapshot"] == graph["snapshot"] {
+		t.Errorf("after the repair: complete %v snapshot %v", g["complete"], g["snapshot"])
+	}
+	status, body := apiGet(t, srv.url, clientToken, "/api/graph?full=yes")
+	wantError(t, "full=yes", status, body, http.StatusBadRequest, kindBadRequest)
+}
+
+// GET /api/graph?parent resolves the parent on the reading the rows come from,
+// by the rules a local --parent uses: a fragment relative to project, an
+// ambiguous one refused, a missing one not found, and one in a namespace that
+// could not be read said to be there.
+func TestHostedAPIGraphParent(t *testing.T) {
+	root, ms := fixture(t)
+	catalog := "required_features: [root-namespace, cross-project-parents]\n" +
+		"namespaces:\n  _root: {kind: root}\n  warp: {kind: project}\n  loom: {kind: project}\n  gone: {kind: project}\n"
+	if err := os.WriteFile(ticket.CatalogPath(root), []byte(catalog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv := start(t, root, ms)
+
+	status, body := apiGet(t, srv.url, clientToken, "/api/graph?full=true&parent=0005&project=warp")
+	if status != http.StatusOK {
+		t.Fatalf("parent fragment: %d %s", status, body)
+	}
+	if g := object(t, body); g["parent"] != "warp/e-0005" || len(g["tickets"].([]any)) == 0 {
+		t.Errorf("parent fragment: parent %v with %d rows, want warp/e-0005 and the graph", g["parent"], len(g["tickets"].([]any)))
+	}
+	for _, c := range []struct {
+		query, text string
+		status      int
+		kind        string
+	}{
+		{"parent=w-00&project=warp", `ambiguous ID "w-00" matches: warp/w-0002, warp/w-0006`, http.StatusUnprocessableEntity, kindRefused},
+		{"parent=warp/e-0404", "ticket warp/e-0404 not found", http.StatusNotFound, kindNotFound},
+		{"parent=gone/g-0001", `ticket gone/g-0001 is in namespace "gone", which could not be read`, http.StatusUnprocessableEntity, kindRefused},
+	} {
+		status, body := apiGet(t, srv.url, clientToken, "/api/graph?"+c.query)
+		if e := wantError(t, c.query, status, body, c.status, c.kind); !strings.Contains(e["error"].(string), c.text) {
+			t.Errorf("%s: error %q, want %q", c.query, e["error"], c.text)
+		}
+	}
+}
+
 // AC2: two callers create, edit, note, relate and race for a claim; a stale
 // write is a conflict that leaves the winner's state; every write is the
 // authenticated caller's, and the workflow transitions are tk's.

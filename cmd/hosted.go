@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	ticketmcp "github.com/EnderRealm/ticket/v8/internal/mcp"
@@ -105,14 +103,14 @@ func (e *apiError) Error() string {
 }
 
 func (c *apiClient) call(tool string, args map[string]any, out any) error {
-	return c.do(context.Background(), http.MethodPost, "/api/"+tool, args, out)
+	return c.do(http.MethodPost, "/api/"+tool, args, out)
 }
 
 func (c *apiClient) get(path string, out any) error {
-	return c.do(context.Background(), http.MethodGet, path, nil, out)
+	return c.do(http.MethodGet, path, nil, out)
 }
 
-func (c *apiClient) do(ctx context.Context, method, path string, body, out any) error {
+func (c *apiClient) do(method, path string, body, out any) error {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -121,7 +119,7 @@ func (c *apiClient) do(ctx context.Context, method, path string, body, out any) 
 		}
 		reader = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.server+path, reader)
+	req, err := http.NewRequest(method, c.server+path, reader)
 	if err != nil {
 		return err
 	}
@@ -170,25 +168,50 @@ func (c *apiClient) namespaces() ([]string, error) {
 
 // show is ticket_show of id with every note.
 func (c *apiClient) show(id string) (remoteTicket, error) {
-	return c.showContext(context.Background(), id)
-}
-
-func (c *apiClient) showContext(ctx context.Context, id string) (remoteTicket, error) {
 	var r remoteTicket
-	err := c.do(ctx, http.MethodPost, "/api/ticket_show", map[string]any{"id": id, "notes_limit": 0}, &r)
+	err := c.call("ticket_show", map[string]any{"id": id, "notes_limit": 0}, &r)
 	return r, err
 }
 
 // graph is every ticket on the server as a ticket_list row, in the graph's
 // order, which is the order a local listing has.
 func (c *apiClient) graph() ([]remoteTicket, error) {
-	var g struct {
-		Tickets []remoteTicket `json:"tickets"`
+	g, err := c.readGraph(nil)
+	return g.Tickets, err
+}
+
+// fullGraph is graph with each row as ticket_show returns it with every note,
+// all off the one reading the server answered from.
+func (c *apiClient) fullGraph() ([]remoteTicket, error) {
+	g, err := c.readGraph(url.Values{"full": {"true"}})
+	return g.Tickets, err
+}
+
+// parentGraph is fullGraph with parent resolved by the server on the same
+// reading, relative to ns as a local --parent is, and the qualified ID it
+// resolved to.
+func (c *apiClient) parentGraph(ns, parent string) ([]remoteTicket, string, error) {
+	q := url.Values{"full": {"true"}, "parent": {parent}}
+	if ns != "" {
+		q.Set("project", ns)
 	}
-	if err := c.get("/api/graph", &g); err != nil {
-		return nil, err
+	g, err := c.readGraph(q)
+	return g.Tickets, g.Parent, err
+}
+
+type graphAnswer struct {
+	Tickets []remoteTicket `json:"tickets"`
+	Parent  string         `json:"parent"`
+}
+
+func (c *apiClient) readGraph(q url.Values) (graphAnswer, error) {
+	path := "/api/graph"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
 	}
-	return g.Tickets, nil
+	var g graphAnswer
+	err := c.get(path, &g)
+	return g, err
 }
 
 // hostedScope is the namespace a hosted command works in, chosen as the local
@@ -393,63 +416,22 @@ func (r remoteTicket) ticket(id string) *ticket.Ticket {
 	return t
 }
 
-// hostedReads bounds the ticket_show calls a listing has in flight at once.
-const hostedReads = 8
-
 // hostedListing is the tickets a hosted listing covers, in full, under the IDs
 // a local listing prints: one namespace's bare, or every namespace's
-// qualified, in the graph's order. Each is read with ticket_show, since a
-// graph row is metadata only; the reads overlap, up to hostedReads at once.
+// qualified, in the graph's order. Every row comes off the one reading of the
+// full graph, as a local listing comes off one snapshot.
 func hostedListing(ns string, all bool) ([]*ticket.Ticket, error) {
-	rows, err := hosted.graph()
+	rows, err := hosted.fullGraph()
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	var tickets []*ticket.Ticket
 	for _, row := range rows {
-		if rowNS, _ := ticket.ParseNamespacedID(row.ID); all || rowNS == ns {
-			ids = append(ids, row.ID)
+		if rowNS, bare := ticket.ParseNamespacedID(row.ID); all {
+			tickets = append(tickets, row.ticket(row.ID))
+		} else if rowNS == ns {
+			tickets = append(tickets, row.ticket(bare))
 		}
-	}
-	// The first failed read fails the listing: no read starts after it, and
-	// the ones in flight are cancelled rather than each waiting out
-	// apiTimeout against a server that has stopped answering.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var (
-		mu       sync.Mutex
-		firstErr error
-		wg       sync.WaitGroup
-	)
-	tickets := make([]*ticket.Ticket, len(ids))
-	slots := make(chan struct{}, hostedReads)
-	for i, id := range ids {
-		slots <- struct{}{}
-		if ctx.Err() != nil {
-			break
-		}
-		wg.Add(1)
-		go func() {
-			defer func() { <-slots; wg.Done() }()
-			r, err := hosted.showContext(ctx, id)
-			if err != nil {
-				mu.Lock()
-				if firstErr == nil {
-					firstErr = err
-					cancel()
-				}
-				mu.Unlock()
-				return
-			}
-			if !all {
-				id = localID(id)
-			}
-			tickets[i] = r.ticket(id)
-		}()
-	}
-	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
 	}
 	return tickets, nil
 }
@@ -482,5 +464,5 @@ func (c *apiClient) postVerification(ns string, report ticket.VerifyReport, crit
 	if criterion > 0 {
 		query.Set("criterion", strconv.Itoa(criterion))
 	}
-	return c.do(context.Background(), http.MethodPost, "/api/verification_reports?"+query.Encode(), report, nil)
+	return c.do(http.MethodPost, "/api/verification_reports?"+query.Encode(), report, nil)
 }

@@ -910,6 +910,74 @@ func (s showResultJSON) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
 
+// showExtrasOf is what ticket_show reports about t beyond its file, but the
+// note counts. issue is t's relationship issue. snap is the graph the answer
+// is read off, nil for a plain leaf, whose answer needs none: an epic's
+// children and counts come off it, and the audit answers through audit, which
+// is AuditorOver it. With no graph the audit is the body's alone, so it adds
+// no store read; a parented leaf's pre-rule parent cycle is the one class the
+// body-only path does not reach, and `tk audit` lists it.
+func showExtrasOf(t *ticket.Ticket, issue string, snap *ticket.Snapshot, audit *ticket.Auditor) (showExtras, error) {
+	ns, _ := ticket.ParseNamespacedID(t.ID)
+	extras := showExtras{Namespace: ns, Precondition: t.Precondition(), RelationshipIssue: issue}
+	var findings ticket.Findings
+	if snap != nil {
+		if t.Type == ticket.TypeEpic {
+			p := snap.Progress(t.ID)
+			epic := &epicJSON{Children: []childJSON{}, ChildrenTotal: p.Total, Counts: countsJSON(p), Complete: p.Complete, Diagnostics: p.Diagnostics}
+			for _, c := range snap.Children(t.ID) {
+				cns, _ := ticket.ParseNamespacedID(c.ID)
+				epic.Children = append(epic.Children, childJSON{ID: c.ID, Title: c.Title, Status: string(c.Status), Type: string(c.Type), Namespace: cns})
+			}
+			extras.epicJSON = epic
+		}
+		var err error
+		if findings, err = audit.Ticket(t); err != nil {
+			return extras, err
+		}
+	} else {
+		findings = ticket.BodyFindings(t)
+	}
+	if !findings.Empty() {
+		extras.Audit = &findings
+	}
+	return extras, nil
+}
+
+// fullRow is t, a ticket of snap, as ticket_show returns it with every note
+// (notes_limit 0), answered off snap alone. The graph stands in for the read
+// ticket_show takes, and only where it takes one, so the two answer alike.
+func fullRow(t *ticket.Ticket, snap *ticket.Snapshot, audit *ticket.Auditor) (showResultJSON, error) {
+	issue := ticket.RelationshipIssue(t)
+	graph := snap
+	if t.Type != ticket.TypeEpic && issue == "" {
+		graph = nil
+	}
+	extras, err := showExtrasOf(t, issue, graph, audit)
+	if err != nil {
+		return showResultJSON{}, err
+	}
+	extras.NotesTotal, extras.NotesShown = len(t.Notes), len(t.Notes)
+	return showResultJSON{ticketJSON: toJSON(t), showExtras: extras}, nil
+}
+
+// FullRows is every ticket of snap, in its order, as ticket_show returns it
+// with every note, for another surface serving the same graph so the two
+// cannot drift apart. store is the store snap was read from, which says
+// whether IDs are namespaced; nothing is read from it.
+func FullRows(store ticket.Store, snap *ticket.Snapshot) ([]json.Marshaler, error) {
+	audit := ticket.AuditorOver(store, snap)
+	rows := make([]json.Marshaler, 0, len(snap.Tickets))
+	for _, t := range snap.Tickets {
+		row, err := fullRow(t, snap, audit)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
 func registerShow(server *mcp.Server, store ticket.Store) {
 	addFlexTool(server, &mcp.Tool{
 		Name:        "ticket_show",
@@ -929,13 +997,13 @@ func registerShow(server *mcp.Server, store ticket.Store) {
 			return r, nil, nil
 		}
 
-		ns, _ := ticket.ParseNamespacedID(t.ID)
-		extras := showExtras{Namespace: ns, Precondition: t.Precondition(), RelationshipIssue: ticket.RelationshipIssue(t)}
+		issue := ticket.RelationshipIssue(t)
 		// The graph is read only when the response needs it — an epic's
 		// children and counts, or a leaf's issue as the snapshot stamps it —
 		// so a plain leaf costs one file read.
 		var snap *ticket.Snapshot
-		if t.Type == ticket.TypeEpic || extras.RelationshipIssue != "" {
+		var audit *ticket.Auditor
+		if t.Type == ticket.TypeEpic || issue != "" {
 			snap, err = storeSnapshot(store)
 			if err != nil {
 				r, _ := errResult("failed to read the store: %v", err)
@@ -946,35 +1014,14 @@ func registerShow(server *mcp.Server, store ticket.Store) {
 			// with the children and counts beside them.
 			if cur, ok := snap.Get(t.ID); ok {
 				t.Status = cur.Status
-				extras.RelationshipIssue = ticket.RelationshipIssue(cur)
+				issue = ticket.RelationshipIssue(cur)
 			}
-			if t.Type == ticket.TypeEpic {
-				p := snap.Progress(t.ID)
-				epic := &epicJSON{Children: []childJSON{}, ChildrenTotal: p.Total, Counts: countsJSON(p), Complete: p.Complete, Diagnostics: p.Diagnostics}
-				for _, c := range snap.Children(t.ID) {
-					cns, _ := ticket.ParseNamespacedID(c.ID)
-					epic.Children = append(epic.Children, childJSON{ID: c.ID, Title: c.Title, Status: string(c.Status), Type: string(c.Type), Namespace: cns})
-				}
-				extras.epicJSON = epic
-			}
+			audit = ticket.AuditorOver(store, snap)
 		}
-
-		// The audit answers off the snapshot the response already needed, and
-		// off the ticket's own body where the response needed none, so it adds
-		// no store read. A parented leaf's pre-rule parent cycle is the one
-		// class the body-only path does not reach; `tk audit` lists it.
-		var findings ticket.Findings
-		if snap != nil {
-			findings, err = ticket.AuditorOver(store, snap).Ticket(t)
-			if err != nil {
-				r, _ := errResult("failed to audit the ticket: %v", err)
-				return r, nil, nil
-			}
-		} else {
-			findings = ticket.BodyFindings(t)
-		}
-		if !findings.Empty() {
-			extras.Audit = &findings
+		extras, err := showExtrasOf(t, issue, snap, audit)
+		if err != nil {
+			r, _ := errResult("failed to audit the ticket: %v", err)
+			return r, nil, nil
 		}
 
 		total := len(t.Notes)
@@ -1809,24 +1856,25 @@ func registerReady(server *mcp.Server, store ticket.Store, defaultProject string
 
 type frontierArgs struct {
 	readyArgs
-	Parent string `json:"parent,omitempty" jsonschema:"only the children of this epic, in every namespace: a qualified project/id, or a bare ID relative to project (or the default project)"`
+	Parent string    `json:"parent,omitempty" jsonschema:"only the children of this epic, in every namespace: a qualified project/id, or a bare ID relative to project (or the default project)"`
+	Full   *FlexBool `json:"full,omitempty" jsonschema:"when true, each row is the ticket as ticket_show returns it with every note, off the same reading as the frontier"`
 }
 
 // frontierResultJSON wraps the frontier so the response can also say which
 // files the listing it was computed from did not read. A bare array had nowhere
 // to put that, and a frontier is exactly the answer a skipped file shortens.
 type frontierResultJSON struct {
-	Tickets      []ticketSummaryJSON `json:"tickets"`
-	Snapshot     string              `json:"snapshot"`
-	Complete     bool                `json:"complete"`
-	Parent       *parentJSON         `json:"parent,omitempty"`
-	SkippedFiles []fileSkipJSON      `json:"skipped_files,omitempty"`
+	Tickets      []json.Marshaler `json:"tickets"`
+	Snapshot     string           `json:"snapshot"`
+	Complete     bool             `json:"complete"`
+	Parent       *parentJSON      `json:"parent,omitempty"`
+	SkippedFiles []fileSkipJSON   `json:"skipped_files,omitempty"`
 }
 
 func registerFrontier(server *mcp.Server, store ticket.Store, defaultProject string) {
 	addFlexTool(server, &mcp.Tool{
 		Name:        "ticket_frontier",
-		Description: "List the schedulable frontier: tickets with status ready whose dependencies are all testing, done or closed, that carry no non-blank `waiting_on` field and no live claim (see ticket_claim), and whose `workflow_kind` is `coding` — a generic ticket is never listed. The parallel-safe set to start next. Each row carries `workflow_kind`. Returns an object with `tickets`, computed over the whole store before `parent` and `project` narrow it." + genericDoc + testingDoc + snapshotDoc + parentDoc + skippedFilesDoc,
+		Description: "List the schedulable frontier: tickets with status ready whose dependencies are all testing, done or closed, that carry no non-blank `waiting_on` field and no live claim (see ticket_claim), and whose `workflow_kind` is `coding` — a generic ticket is never listed. The parallel-safe set to start next. Each row carries `workflow_kind`. Returns an object with `tickets`, computed over the whole store before `parent` and `project` narrow it. Rows are metadata only, as ticket_list's are; `full=true` makes each row the ticket as ticket_show returns it with every note, off the same reading." + genericDoc + testingDoc + snapshotDoc + parentDoc + skippedFilesDoc,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args frontierArgs) (*mcp.CallToolResult, any, error) {
 		effectiveProject, r := scopeProject(args.Project, args.AllProjects, defaultProject)
 		if r != nil {
@@ -1859,9 +1907,21 @@ func registerFrontier(server *mcp.Server, store ticket.Store, defaultProject str
 		}
 		ticket.SortByPriorityID(frontier)
 
-		result := []ticketSummaryJSON{}
-		for _, t := range frontier {
-			result = append(result, toSummaryJSON(t))
+		result := []json.Marshaler{}
+		if args.Full != nil && bool(*args.Full) {
+			audit := ticket.AuditorOver(store, snap)
+			for _, t := range frontier {
+				row, err := fullRow(t, snap, audit)
+				if err != nil {
+					r, _ := errResult("failed to audit the ticket: %v", err)
+					return r, nil, nil
+				}
+				result = append(result, row)
+			}
+		} else {
+			for _, t := range frontier {
+				result = append(result, toSummaryJSON(t))
+			}
 		}
 
 		r, err = jsonResult(frontierResultJSON{
