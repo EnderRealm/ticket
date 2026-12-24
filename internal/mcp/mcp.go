@@ -858,6 +858,10 @@ type showExtras struct {
 	// against: it identifies the state this response was read from, and an
 	// action carrying it is refused once the ticket has changed.
 	Precondition string `json:"precondition"`
+	// TicketFile is the ticket as Serialize writes the snapshot's copy, under
+	// ticket.GraphFileKey, which ticket.SnapshotFromGraph parses back. Set by
+	// FullRows alone; elsewhere it is empty and omitted.
+	TicketFile string `json:"ticket_file,omitempty"`
 	*epicJSON
 	RelationshipIssue string `json:"relationship_issue,omitempty"`
 	// Audit is what the audit finds wrong with the ticket, in the shape
@@ -962,9 +966,9 @@ func fullRow(t *ticket.Ticket, snap *ticket.Snapshot, audit *ticket.Auditor) (sh
 }
 
 // FullRows is every ticket of snap, in its order, as ticket_show returns it
-// with every note, for another surface serving the same graph so the two
-// cannot drift apart. store is the store snap was read from, which says
-// whether IDs are namespaced; nothing is read from it.
+// with every note plus the ticket's file, for another surface serving the
+// same graph so the two cannot drift apart. store is the store snap was read
+// from, which says whether IDs are namespaced; nothing is read from it.
 func FullRows(store ticket.Store, snap *ticket.Snapshot) ([]json.Marshaler, error) {
 	audit := ticket.AuditorOver(store, snap)
 	rows := make([]json.Marshaler, 0, len(snap.Tickets))
@@ -973,6 +977,11 @@ func FullRows(store ticket.Store, snap *ticket.Snapshot) ([]json.Marshaler, erro
 		if err != nil {
 			return nil, err
 		}
+		file, err := ticket.Serialize(t)
+		if err != nil {
+			return nil, err
+		}
+		row.TicketFile = string(file)
 		rows = append(rows, row)
 	}
 	return rows, nil

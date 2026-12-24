@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -436,11 +437,17 @@ func TestHostedAPIFullGraph(t *testing.T) {
 	for i, r := range rows {
 		row := r.(map[string]any)
 		id := row["id"].(string)
-		byID[id] = row
 		if id != snap.Tickets[i].ID {
 			t.Errorf("row %d is %s, the graph's order has %s", i, id, snap.Tickets[i].ID)
 		}
-		got, _ := json.Marshal(row)
+		// The row is ticket_show's plus the ticket's file.
+		if file, _ := row[ticket.GraphFileKey].(string); !strings.Contains(file, "# Ticket "+id) {
+			t.Errorf("%s: %s %q, want the ticket's file", id, ticket.GraphFileKey, file)
+		}
+		shownKeys := maps.Clone(row)
+		delete(shownKeys, ticket.GraphFileKey)
+		byID[id] = shownKeys
+		got, _ := json.Marshal(shownKeys)
 		shown := mustPost(t, srv.url, clientToken, "ticket_show", map[string]any{"id": id, "notes_limit": 0})
 		want, _ := json.Marshal(shown)
 		if !jsonEqual(t, got, want) {
@@ -458,7 +465,8 @@ func TestHostedAPIFullGraph(t *testing.T) {
 		t.Errorf("loom/l-0008 audit %v, want empty-acceptance", a)
 	}
 
-	// ticket_frontier's full rows are the rows the full graph serves.
+	// ticket_frontier's full rows are the rows the full graph serves, without
+	// the ticket's file.
 	frontier := mustPost(t, srv.url, clientToken, "ticket_frontier", map[string]any{"all_projects": true, "full": true})
 	if frontier["snapshot"] != graph["snapshot"] || len(frontier["tickets"].([]any)) == 0 {
 		t.Errorf("full frontier: %v", frontier)
@@ -482,6 +490,170 @@ func TestHostedAPIFullGraph(t *testing.T) {
 	}
 	status, body := apiGet(t, srv.url, clientToken, "/api/graph?full=yes")
 	wantError(t, "full=yes", status, body, http.StatusBadRequest, kindBadRequest)
+}
+
+// A client holding no store rebuilds the server's snapshot from one GET
+// /api/graph?full=true through ticket.SnapshotFromGraph: over mixed
+// namespaces, Root, cross-project parents, invalid parents, blocked deps, a
+// claim and the test, mark, note, attachment and extra fields, its graph
+// answers and its tickets are the server's, incomplete while the store is
+// incomplete and complete once it is not.
+func TestHostedAPIGraphRebuild(t *testing.T) {
+	root, ms := fixture(t)
+	catalog := "required_features: [root-namespace, cross-project-parents]\n" +
+		"namespaces:\n  _root: {kind: root}\n  warp: {kind: project}\n  loom: {kind: project}\n  gone: {kind: project}\n"
+	if err := os.WriteFile(ticket.CatalogPath(root), []byte(catalog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	noted := mk("warp/w-0007", ticket.TypeFeature, ticket.StatusReady, "warp/e-0005")
+	noted.Body = "\nWhat it is for.\n\n## Context\n\nProse no section holds.\n\n## Acceptance Criteria\n\n- It builds.\n  test: open the page\n"
+	noted.Extra = map[string]string{"reviewer": "alice"}
+	noted.Tests = []ticket.TestRow{
+		{Result: ticket.TestFailed, Note: "broken on load", At: "2026-01-02T00:00:00Z", By: "steve", Commit: "abc123"},
+		{Result: ticket.TestPassed, At: "2026-01-03T00:00:00Z", By: "steve", Commit: "def456"},
+	}
+	for i := range 3 {
+		noted.Notes = append(noted.Notes, ticket.Note{Timestamp: time.Date(2026, 1, 2, 0, i, 0, 0, time.UTC), Text: fmt.Sprintf("note %d", i)})
+	}
+	if err := ticket.SetAttachment(noted, ticket.Attachment{ID: "pic-1", Role: ticket.AttachmentBefore, Link: "https://example.com/before.png"}); err != nil {
+		t.Fatal(err)
+	}
+	marked := mk("loom/l-0008", ticket.TypeFeature, ticket.StatusOpen, "")
+	marked.WorkflowKind = ticket.WorkflowGeneric
+	marked.Marks = []ticket.MarkRow{
+		{Result: ticket.MarkFailed, Note: "not yet", At: "2026-01-02T00:00:00Z", By: "steve", Host: "studio", Prior: ticket.StatusReady},
+		{Result: ticket.MarkDone, Note: "installed", At: "2026-01-03T00:00:00Z", By: "steve", Host: "studio", Prior: ticket.StatusReady},
+	}
+	for _, tk := range []*ticket.Ticket{
+		noted, marked,
+		mk("loom/l-0009", ticket.TypeFeature, ticket.StatusReady, ""),
+		mk("loom/l-0012", ticket.TypeFeature, ticket.StatusReady, "", "loom/l-9999"),
+		mk("_root/r-0013", ticket.TypeFeature, ticket.StatusReady, ""),
+	} {
+		if err := ms.Create(tk); err != nil {
+			t.Fatalf("Create %s: %v", tk.ID, err)
+		}
+	}
+	if _, err := ticket.ClaimTicket(ms, "loom/l-0009", "weft-run-1", time.Hour, false); err != nil {
+		t.Fatal(err)
+	}
+	// Parents no write accepts: a leaf under a leaf, and one under an epic in
+	// a namespace that cannot be read.
+	for ns, tk := range map[string]*ticket.Ticket{
+		"warp": mk("w-0010", ticket.TypeFeature, ticket.StatusReady, "w-0006"),
+		"loom": mk("l-0011", ticket.TypeFeature, ticket.StatusReady, "gone/g-0001"),
+	} {
+		data, err := ticket.Serialize(tk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "tickets", ns, tk.ID+".md"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := start(t, root, ms)
+
+	rebuild := func() (*ticket.Snapshot, *ticket.Snapshot) {
+		t.Helper()
+		status, body := apiGet(t, srv.url, clientToken, "/api/graph?full=true")
+		if status != http.StatusOK {
+			t.Fatalf("full graph: %d %s", status, body)
+		}
+		got, err := ticket.SnapshotFromGraph(bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("SnapshotFromGraph: %v", err)
+		}
+		want, err := srv.live.Snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Revision() != want.Revision() || got.Complete != want.Complete || !reflect.DeepEqual(got.Diagnostics(), want.Diagnostics()) ||
+			!reflect.DeepEqual(got.Namespaces(), want.Namespaces()) || got.CrossProjectParents() != want.CrossProjectParents() {
+			t.Errorf("rebuilt graph: revision %s complete %t namespaces %v cross-project %t diagnostics %v\nserver's:      revision %s complete %t namespaces %v cross-project %t diagnostics %v",
+				got.Revision(), got.Complete, got.Namespaces(), got.CrossProjectParents(), got.Diagnostics(),
+				want.Revision(), want.Complete, want.Namespaces(), want.CrossProjectParents(), want.Diagnostics())
+		}
+		if len(got.Tickets) != len(want.Tickets) {
+			t.Fatalf("rebuilt %d tickets, the server holds %d", len(got.Tickets), len(want.Tickets))
+		}
+		ids := func(ts []*ticket.Ticket) []string {
+			out := []string{}
+			for _, tk := range ts {
+				out = append(out, tk.ID)
+			}
+			return out
+		}
+		for i, w := range want.Tickets {
+			g := got.Tickets[i]
+			gf, _ := ticket.Serialize(g)
+			wf, _ := ticket.Serialize(w)
+			if g.ID != w.ID || string(gf) != string(wf) {
+				t.Errorf("ticket %d: rebuilt\n%s\nserver's\n%s", i, gf, wf)
+				continue
+			}
+			if g.Precondition() != w.Precondition() || ticket.RelationshipIssue(g) != ticket.RelationshipIssue(w) ||
+				g.Body != w.Body || !reflect.DeepEqual(g.Notes, w.Notes) || !reflect.DeepEqual(g.Tests, w.Tests) || !reflect.DeepEqual(g.Marks, w.Marks) ||
+				!reflect.DeepEqual(g.Extra, w.Extra) || !reflect.DeepEqual(ticket.Attachments(g), ticket.Attachments(w)) {
+				t.Errorf("%s: rebuilt %+v\nserver's %+v", w.ID, g, w)
+			}
+			if gc, wc := ids(got.Children(w.ID)), ids(want.Children(w.ID)); !reflect.DeepEqual(gc, wc) {
+				t.Errorf("%s: rebuilt children %v, server's %v", w.ID, gc, wc)
+			}
+			if got.IsBlocked(w.ID) != want.IsBlocked(w.ID) {
+				t.Errorf("%s: rebuilt blocked %t, server's %t", w.ID, got.IsBlocked(w.ID), want.IsBlocked(w.ID))
+			}
+			gt, gok := got.Get(w.ID)
+			wt, wok := want.Get(w.ID)
+			if gok != wok || (gok && gt.ID != wt.ID) {
+				t.Errorf("%s: rebuilt Get %t, server's %t", w.ID, gok, wok)
+			}
+		}
+		if gf, wf := ids(got.Frontier()), ids(ticket.FrontierOf(srv.live.Store(), want.Tickets)); !reflect.DeepEqual(gf, wf) {
+			t.Errorf("rebuilt frontier %v, server's %v", gf, wf)
+		}
+		return got, want
+	}
+
+	got, _ := rebuild()
+	diagnostics := strings.Join(got.Diagnostics(), "; ")
+	if got.Complete || !strings.Contains(diagnostics, "broken-9999.md") || !strings.Contains(diagnostics, `namespace "gone"`) {
+		t.Errorf("incomplete store rebuilt complete %t, diagnostics %s", got.Complete, diagnostics)
+	}
+	if c := got.Children("_root/idea-0001"); len(c) != 2 {
+		t.Errorf("_root/idea-0001 children %d, want the two cross-project leaves", len(c))
+	}
+	for id, want := range map[string]string{"warp/w-0010": "not an epic", "loom/l-0011": "could not be read", "warp/w-0007": ""} {
+		tk, _ := got.Get(id)
+		if issue := ticket.RelationshipIssue(tk); (want == "") != (issue == "") || !strings.Contains(issue, want) {
+			t.Errorf("%s: relationship issue %q, want %q", id, issue, want)
+		}
+	}
+	frontier := map[string]bool{}
+	for _, tk := range got.Frontier() {
+		frontier[tk.ID] = true
+	}
+	for id, want := range map[string]bool{"_root/r-0013": true, "loom/l-0003": true, "warp/w-0007": true, "loom/l-0009": false, "warp/w-0010": false, "loom/l-0011": false, "loom/l-0004": false, "loom/l-0012": false} {
+		if frontier[id] != want {
+			t.Errorf("%s in the rebuilt frontier: %t, want %t", id, frontier[id], want)
+		}
+	}
+
+	// Repaired, the store rebuilds complete.
+	if err := os.Remove(filepath.Join(root, "tickets", "loom", "broken-9999.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "tickets", "gone"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := rebuild(); !got.Complete || len(got.Diagnostics()) != 0 {
+		t.Errorf("repaired store rebuilt complete %t, diagnostics %v", got.Complete, got.Diagnostics())
+	}
+
+	// The summary rows carry no file to rebuild from.
+	_, body := apiGet(t, srv.url, clientToken, "/api/graph")
+	if _, err := ticket.SnapshotFromGraph(bytes.NewReader(body)); err == nil || !strings.Contains(err.Error(), ticket.GraphFileKey) {
+		t.Errorf("summary graph rebuilt: %v", err)
+	}
 }
 
 // GET /api/graph?parent resolves the parent on the reading the rows come from,

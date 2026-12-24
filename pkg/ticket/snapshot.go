@@ -85,14 +85,32 @@ func (s *Snapshot) IsBlocked(id string) bool {
 	if !ok {
 		return true
 	}
-	return isBlocked(t, func(owner *Ticket, ref string) (*Ticket, error) {
-		depID := qualifyRef(namespaceOf(owner.ID), ref)
-		dep, ok := s.Get(depID)
-		if !ok {
-			return nil, fmt.Errorf("ticket %s not found", depID)
-		}
-		return dep, nil
-	})
+	return isBlocked(t, s.lookup)
+}
+
+// Frontier is FrontierOf over every ticket of the snapshot, in its order, with
+// each dependency resolved through the snapshot alone, for a client that holds
+// a snapshot and no store — one SnapshotFromGraph rebuilt from a tk server.
+func (s *Snapshot) Frontier() []*Ticket {
+	return frontierAmong(s.Tickets, s.lookup)
+}
+
+// lookup resolves a reference owner holds through this snapshot alone. A
+// missing or multiply claimed ticket does not resolve.
+func (s *Snapshot) lookup(owner *Ticket, ref string) (*Ticket, error) {
+	id := qualifyRef(namespaceOf(owner.ID), ref)
+	t, ok := s.Get(id)
+	if !ok {
+		return nil, fmt.Errorf("ticket %s not found", id)
+	}
+	return t, nil
+}
+
+// CrossProjectParents reports whether the snapshot was built with
+// cross-project parents activated, so a leaf may be the child of an epic in
+// another namespace.
+func (s *Snapshot) CrossProjectParents() bool {
+	return s.crossProject
 }
 
 // Children returns the tickets whose parent validly resolves to this epic,

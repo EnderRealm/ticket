@@ -410,7 +410,7 @@ func Serialize(t *Ticket) ([]byte, error) {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			writeStringField(&buf, k, t.Extra[k])
+			buf.WriteString(yamlKey(k) + ": " + yamlScalar(t.Extra[k]) + "\n")
 		}
 	}
 	if len(t.Outputs) > 0 {
@@ -421,7 +421,7 @@ func Serialize(t *Ticket) ([]byte, error) {
 		sort.Strings(keys)
 		buf.WriteString("outputs:\n")
 		for _, k := range keys {
-			buf.WriteString("  " + k + ": " + t.Outputs[k] + "\n")
+			buf.WriteString("  " + yamlKey(k) + ": " + yamlScalar(t.Outputs[k]) + "\n")
 		}
 	}
 	if len(t.DepCargo) > 0 {
@@ -529,14 +529,14 @@ func parseBody(t *Ticket, body string) {
 		}
 	}
 
-	if titleIdx < 0 {
-		t.Body = body
-		return
-	}
-
-	// Everything after the title line is the body.
+	// Everything after the title line is the body, or the whole text when there
+	// is no title: Serialize writes a title line above it either way, and the
+	// file read back from that must hold the same body and notes.
 	// Split off Notes section (parsed into struct field).
-	rest := strings.Join(lines[titleIdx+1:], "\n")
+	rest := body
+	if titleIdx >= 0 {
+		rest = strings.Join(lines[titleIdx+1:], "\n")
+	}
 
 	// The notes run to the end of the file, so whatever a note holds is its text.
 	head := rest
@@ -950,6 +950,21 @@ func yamlScalar(value string) string {
 	return strconv.Quote(value)
 }
 
+// yamlKey is key as a YAML mapping key that parses back to key: plain when
+// yaml.v3 decodes `key: v` to a one-entry mapping under exactly that key, and
+// double-quoted otherwise. Parse takes any top-level key into Extra, so a key
+// another writer quoted, such as `"#owner"`, would otherwise be written as a
+// comment and lost.
+func yamlKey(key string) string {
+	var m map[string]any
+	if err := yaml.Unmarshal([]byte(key+": v\n"), &m); err == nil && len(m) == 1 {
+		if _, ok := m[key]; ok {
+			return key
+		}
+	}
+	return strconv.Quote(key)
+}
+
 // writeYAMLBlock emits a nested block under key, encoding the value through
 // yaml.v3 so scalars are quoted when they need it. Unlike writeField, this is
 // safe for free-form prose containing colons, hashes or quotes. Whether the
@@ -982,5 +997,25 @@ func writeFlowArray(buf *bytes.Buffer, key string, items []string) {
 		buf.WriteString(key + ": []\n")
 		return
 	}
-	buf.WriteString(key + ": [" + strings.Join(items, ", ") + "]\n")
+	quoted := make([]string, len(items))
+	for i, item := range items {
+		quoted[i] = flowItem(item)
+	}
+	buf.WriteString(key + ": [" + strings.Join(quoted, ", ") + "]\n")
+}
+
+// flowItem is item as an entry of a flow sequence that parses back to item:
+// plain when yaml.v3 decodes `[item]` into exactly that one string, which is
+// how Parse reads deps, links and tags, and double-quoted otherwise. Inside a
+// flow sequence `,`, `[`, `]`, `{` and `}` end or open a node as well as the
+// characters yamlScalar guards against, so a tag `a, b` or `#ui` written plain
+// would read back as two tags or as a comment that swallows the bracket.
+func flowItem(item string) string {
+	var v struct {
+		V []string `yaml:"v"`
+	}
+	if err := yaml.Unmarshal([]byte("v: ["+item+"]\n"), &v); err == nil && len(v.V) == 1 && v.V[0] == item {
+		return item
+	}
+	return strconv.Quote(item)
 }

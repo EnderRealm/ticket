@@ -373,15 +373,21 @@ func (a *api) status(w http.ResponseWriter, r *http.Request) {
 // token ticket_list carries under the same name, and each row is a
 // ticket_list row: the qualified ID, the derived status, parent, deps, links
 // and claim among them. With ?full=true each row is the ticket as ticket_show
-// returns it with every note instead, off the same reading. Parent is the
-// qualified ID ?parent resolved to on that reading, when one was asked for.
+// returns it with every note instead, off the same reading, plus the ticket's
+// file. Parent is the qualified ID ?parent resolved to on that reading, when
+// one was asked for. CrossProjectParents and Skips are what the reading was
+// built under and what it could not read, which with the full rows is what
+// ticket.SnapshotFromGraph rebuilds the snapshot from; its decoder holds the
+// same keys.
 type graphJSON struct {
-	Snapshot    string           `json:"snapshot"`
-	Complete    bool             `json:"complete"`
-	Namespaces  []string         `json:"namespaces"`
-	Diagnostics []string         `json:"diagnostics,omitempty"`
-	Parent      string           `json:"parent,omitempty"`
-	Tickets     []json.Marshaler `json:"tickets"`
+	Snapshot            string            `json:"snapshot"`
+	Complete            bool              `json:"complete"`
+	Namespaces          []string          `json:"namespaces"`
+	Diagnostics         []string          `json:"diagnostics,omitempty"`
+	CrossProjectParents bool              `json:"cross_project_parents"`
+	Skips               []ticket.FileSkip `json:"skips"`
+	Parent              string            `json:"parent,omitempty"`
+	Tickets             []json.Marshaler  `json:"tickets"`
 }
 
 func (a *api) graph(w http.ResponseWriter, r *http.Request) {
@@ -398,11 +404,16 @@ func (a *api) graph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := graphJSON{
-		Snapshot:    snap.Revision(),
-		Complete:    snap.Complete,
-		Namespaces:  nonNil(snap.Namespaces()),
-		Diagnostics: snap.Diagnostics(),
-		Tickets:     make([]json.Marshaler, 0, len(snap.Tickets)),
+		Snapshot:            snap.Revision(),
+		Complete:            snap.Complete,
+		Namespaces:          nonNil(snap.Namespaces()),
+		Diagnostics:         snap.Diagnostics(),
+		CrossProjectParents: snap.CrossProjectParents(),
+		Skips:               snap.Skips,
+		Tickets:             make([]json.Marshaler, 0, len(snap.Tickets)),
+	}
+	if out.Skips == nil {
+		out.Skips = []ticket.FileSkip{}
 	}
 	// The parent is resolved on the reading the rows come from, by the rules a
 	// local --parent uses, so a fragment, an ambiguous ID, a duplicate and a

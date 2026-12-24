@@ -182,16 +182,46 @@ when the holder exits.
 
 ### `GET /api/graph`
 
-The whole graph off one reading: `snapshot`, `complete`, `namespaces`, `diagnostics` and
-`tickets`, every ticket as a `ticket_list` row.
+The whole graph off one reading: `snapshot`, `complete`, `namespaces`, `diagnostics`,
+`cross_project_parents`, `skips` and `tickets`, every ticket as a `ticket_list` row.
+`cross_project_parents` is whether the store's catalog requires `cross-project-parents`, so a
+leaf may be the child of an epic in another namespace. `skips` is what the reading could not
+read, structured, in the order `diagnostics` renders it (`[]` when nothing): each a `project`
+(the namespace; absent for the catalog), `file`, `kind` and `error`. A namespace that could not
+be read, or is catalogued with no directory, is one skip of kind `namespace` whose `file` is
+empty; a catalog that could not be read is one of kind `namespace` with no `project`.
 
 `GET /api/graph?full=true` is the same reading with every ticket in full: each row is what
 `ticket_show` returns for it with `notes_limit: 0` — the body sections, every note, the
-`precondition`, `audit` and, for an epic, `children`, `children_total` and `counts` — so a
-consumer rebuilds the graph from one request rather than one `ticket_show` per ticket, and
-every row, `snapshot` and `complete` come off the same snapshot. Rows are in the same order as
-without it. `full` is `true` or `false` (`1` and `0` too); a value that is not a boolean is
-`400 bad_request`.
+`precondition`, `audit` and, for an epic, `children`, `children_total` and `counts` — plus
+`ticket_file`, the ticket as tk writes its file, so a consumer rebuilds the graph from one
+request rather than one `ticket_show` per ticket, and every row, `snapshot` and `complete` come
+off the same snapshot. Rows are in the same order as without it. `full` is `true` or `false`
+(`1` and `0` too); a value that is not a boolean is `400 bad_request`.
+
+**Rebuilding the snapshot.** A Go client holding no store passes the `full=true` body to
+`ticket.SnapshotFromGraph` (`github.com/EnderRealm/ticket/v8/pkg/ticket`) and gets back the
+`*ticket.Snapshot` the server answered from: each ticket parsed from its `ticket_file`, holding
+its row's `precondition`, and the graph built from them by the rules the server's own snapshot
+was, under `cross_project_parents` and `skips`. Its `Get`, `Tickets`, `Children`, `IsBlocked`,
+`Namespaces`, `Diagnostics`, `Complete` and `ticket.RelationshipIssue` answer as the server's,
+and `Revision()` is the served `snapshot`. `Snapshot.Frontier()` is `ticket.FrontierOf` over
+it with every dependency resolved through the snapshot, for a client with no store to pass.
+A body whose rebuilt `snapshot` or `complete` is not the one served is refused rather than
+returned, so a `complete: false` response never rebuilds into a complete snapshot; so is one
+with no `cross_project_parents` (a server that predates it) or a row with no `ticket_file` (a
+response without `full=true`).
+
+A rebuilt ticket holds everything its file holds — body, notes, attachments, every test and
+mark, extra fields, the claim — and these differ from the server's copy:
+
+- An epic's `ticket_file` carries the status and completed date it derives, not the ones its
+  file stores, so an audit over a rebuilt snapshot finds no `epic_status` drift; the row's
+  `audit` is the server's.
+- A legacy `## Review Log` the server's read stripped from a body is not counted, so the
+  `legacy-review-log` finding is likewise only in the row's `audit`.
+- Dates are whole seconds in UTC, as tk writes them; a hand-written fraction or offset is not
+  kept.
 
 `GET /api/graph?parent=<id>&project=<ns>` resolves `parent` on the same reading, by the rules
 `tk ls --parent` uses locally: a qualified ID exactly, or a bare one in `project` exactly and

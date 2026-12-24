@@ -667,7 +667,12 @@ func FrontierOf(store Store, tickets []*Ticket) []*Ticket {
 // whose parent relationship is invalid is left out: it is not automatically
 // runnable, and RelationshipIssue says why.
 func frontierOf(store Store, tickets []*Ticket) []*Ticket {
-	depOf := depLookup(store, tickets)
+	return frontierAmong(tickets, depLookup(store, tickets))
+}
+
+// frontierAmong is frontierOf with the dep lookup supplied, so a snapshot
+// holding no store answers the same rule.
+func frontierAmong(tickets []*Ticket, depOf depResolver) []*Ticket {
 	var frontier []*Ticket
 	for _, t := range tickets {
 		if t.Status == StatusReady && t.relationshipIssue == "" && WaitingOn(t) == "" && !claimedNow(t) && runnableKind(t) && !isBlocked(t, depOf) {
