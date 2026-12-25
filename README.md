@@ -756,6 +756,12 @@ move it with the keyboard or a touch screen. Open a title to see details and
 use Back to return. Epic status follows membership. Use Test to record a pass
 or failure. A concurrent change reloads the current columns and explains the refusal.
 
+**Epics** shows progress for children in selected projects. The epic status
+still covers the whole epic. Open the active epic on a large project card or
+filter Epics by progress, status or priority. **View members in Tickets**
+includes all selected children, even older finished tickets. Only the server's
+resolved parent counts toward membership.
+
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list
 or hide them. A ticket shows its criteria, history, parent, members, links and blocking

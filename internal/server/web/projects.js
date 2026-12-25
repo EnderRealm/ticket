@@ -1,7 +1,7 @@
 import {archive, move, percent, pin, summaries} from './directory.js'
 import {icon, mark} from './icons.js'
 import {bindDrag} from './project-drag.js'
-import {$, button, count, empty, escape, modal, priority, projectName, recordTitle, ticketLink, toast} from './ui.js'
+import {$, button, count, empty, escape, modal, priority, projectName, recordTitle, rowLink, toast} from './ui.js'
 
 const sizes = [['auto', 'Auto'], ['compact', 'Compact'], ['large', 'Large']]
 const metrics = [['backlog', 'Backlog'], ['ready', 'Ready'], ['testing', 'Needs testing']]
@@ -53,9 +53,9 @@ function highlights(g, ws) {
   const fallback = g.blocked ? ['blocked', 'View blocked tickets'] : g.testing ?
     ['testing', 'Review tickets awaiting tests'] : g.backlog ? ['backlog', 'Review backlog'] : ['', 'View tickets']
   return `<div class="highlights">
-    <section><a href="${epic ? ticketLink(epic.id) : drill(g.project) + '&amp;type=epic'}">
+    <section><a href="${epic ? rowLink('epics', epic.id) : '#epics?project=' + encodeURIComponent(g.project)}">
       ${icon('epic')}Active epics ${count(g.epics)} ${icon('right', 14)}</a>
-      ${epic ? `<div class="highlight-title">${recordTitle(ws, epic)}</div>
+      ${epic ? `<div class="highlight-title">${recordTitle(ws, epic, 'epics')}</div>
         <div class="progress"><span class="track"><i style="width:${progress}"></i></span>${g.complete} of ${g.members} selected children finished</div>`
         : '<p>No active epics</p>'}</section>
     <section><a href="${drill(g.project, g.next ? 'frontier' : fallback[0])}">

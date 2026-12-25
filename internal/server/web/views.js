@@ -9,7 +9,8 @@ export function rail(ws, page) {
     ['inbox', 'inbox', 'Inbox', ws?.decisions.length],
     ['projects', 'grid', 'Projects'],
     ['tickets', 'ticket', 'Tickets'],
-    ['test', 'lab', 'Test', ws?.tickets.filter(t => t.status === 'testing').length]
+    ['test', 'lab', 'Test', ws?.tickets.filter(t => t.status === 'testing').length],
+    ['epics', 'epic', 'Epics']
   ]
   const nav = tabs.map(([key, glyph, label, size]) =>
     `<a href="#${key}" title="${label}" ${key === page ? 'aria-current="page"' : ''}>
@@ -20,16 +21,20 @@ export function rail(ws, page) {
 const kinds = {answer: ['Answer', 'reply'], test: ['Test', 'lab'], grooming: ['Grooming', 'list']}
 const sortLabels = {
   priority: 'Priority', title: 'Title', id: 'ID', project: 'Project', changed: 'Updated',
-  age: 'Waiting', testCount: 'Checks', kind: 'Decision', status: 'Status', type: 'Type'
+  progress: 'Progress', age: 'Waiting', testCount: 'Checks', kind: 'Decision', status: 'Status', type: 'Type'
 }
 
 export function toolbar(ws, page, f) {
   const inbox = page === 'inbox'
   const testing = page === 'test'
+  const epics = page === 'epics'
+  const stages = [['','All progress'], ['empty','No selected members'], ['pending','None finished'],
+    ['partial','Partly finished'], ['finished','All finished']]
   const projectOptions = [['', 'All selected'], ...ws.projects.map(p => [p, projectName(p)])]
   const states = inbox ? [['', 'All pending'], ['now', 'Up next'], ['later', 'Later']] :
     [['current', 'Active + recent'], ['', 'All statuses'], ...statuses.map(s => [s, title(s)]), ...metricFilters]
-  const sorts = testing ? ['priority','title','project','id','testCount','type','changed'] : inbox ? ['priority', 'project', 'kind', 'age', 'title'] : ['changed', 'priority', 'status', 'project', 'title', 'id', 'type']
+  const sorts = epics ? ['priority','progress','status','project','title','id','changed'] :
+    testing ? ['priority','title','project','id','testCount','type','changed'] : inbox ? ['priority', 'project', 'kind', 'age', 'title'] : ['changed', 'priority', 'status', 'project', 'title', 'id', 'type']
   const types = [['', 'All types'], ['feature', 'Features'], ['bug', 'Bugs']]
   if (!inbox) types.push(['epic', 'Epics'])
   const priorities = [['', 'All priorities'], ...[0, 1, 2, 3, 4].map(i => [String(i), 'P' + i])]
@@ -42,7 +47,7 @@ export function toolbar(ws, page, f) {
     <button type="button" class="square filter-toggle" data-action="filters" aria-expanded="false" aria-label="Filters and sorting">${icon('filter')}</button>
     <div class="filters">
       ${testing ? control('checks', 'Check count', [['','All checks'], ...stepCounts], f.checks, 'lab') : control('status', inbox ? 'Queue' : 'Status', states, f.status, inbox ? 'inbox' : 'all')}
-      ${control('type', 'Ticket type', types, f.type, 'feature')}
+      ${epics ? control('stage', 'Progress', stages, f.stage, 'epic') : control('type', 'Ticket type', types, f.type, 'feature')}
       ${control('priority', 'Priority', priorities, f.priority, 'priority')}
       <div class="sort">
         ${control('sort', 'Sort by', sorts.map(key => [key, sortLabels[key]]), f.sort, 'sort')}
@@ -97,16 +102,30 @@ export function inbox(ws, rows, filters) {
   </div>`
 }
 
+export function memberScope(ws, filters) {
+  if (!filters.parent) return ''
+  return `<div class="member-scope">Members of <a href="${rowLink('epics', filters.parent)}">${escape(ws.records.get(filters.parent).title)}</a>
+    ${idButton(filters.parent)}${button('clear-parent', 'Clear epic filter', 'close')}</div>`
+}
+
+function progress(group) {
+  const total = group.items.length
+  const value = total ? Math.round(group.complete / total * 100) : 0
+  return `<span class="member-progress" title="${group.complete} of ${total} selected members finished">
+    <span class="track"><i style="width:${value}%"></i></span>${group.complete}/${total}</span>`
+}
+
 export function tickets(ws, rows, filters, selected, page) {
+  const epics = page === 'epics'
   const testing = page === 'test'
-  return `<div class="panel scroll list ticket-list${filters.project ? ' single' : ''}">
+  return `<div class="panel scroll list ticket-list${filters.project ? ' single' : ''}${epics ? ' epic-list' : ''}">
     <div class="columns ticket-line">
-      ${heading(filters, 'id')}${heading(filters, 'title', 'Ticket')}${heading(filters, testing ? 'testCount' : 'status')}
-      ${heading(filters, 'priority')}${heading(filters, 'type')}${heading(filters, 'changed')}
+      ${heading(filters, 'id')}${heading(filters, 'title', epics ? 'Epic' : 'Ticket')}${heading(filters, testing ? 'testCount' : 'status')}
+      ${heading(filters, 'priority')}${heading(filters, epics ? 'progress' : 'type')}${heading(filters, 'changed')}
     </div>
     ${rows.map(t => `<div class="record ticket-line" data-id="${escape(t.id)}" ${t.id === selected ? 'aria-current="true"' : ''}>
       ${opener(t, page)}<span class="col-id">${idButton(t.id)}</span>${subject(ws, t, t.title)}
-      ${testing ? `<span class="test">${t.testCount ? t.testCount + (t.testCount === 1 ? ' check' : ' checks') : 'No steps'}</span>` : badge(t.status)}${priority(t)}${typeLabel(t.type)}
+      ${testing ? `<span class="test">${t.testCount ? t.testCount + (t.testCount === 1 ? ' check' : ' checks') : 'No steps'}</span>` : badge(t.status)}${priority(t)}${epics ? progress(ws.members.get(t.id)) : typeLabel(t.type)}
       <time title="${stamp(t.changed)}">${new Date(t.changed).toLocaleDateString(undefined, {month:'short', day:'numeric'})}</time>
     </div>`).join('')}
   </div>`
@@ -118,7 +137,8 @@ export function noMatches(ws, page) {
   if (!ws.data.complete) return empty('No matches in this partial view', 'Some tickets could not be read. Refresh to try again.')
   if (page === 'inbox' && !ws.decisions.length) return empty('Inbox clear', 'No ticket decisions are waiting in your selected projects.')
   if (page === 'test' && !ws.tickets.some(t => t.status === 'testing')) return empty('Testing queue clear', 'No selected tickets are waiting for tests.')
+  if (page === 'epics' && !ws.tickets.some(t => t.type === 'epic')) return empty('No epics', 'No selected projects have epics.')
   if (page === 'tickets' && !ws.tickets.length) return empty('No tickets', 'There are no tickets in your selected projects.')
-  return empty('No matching ' + (page === 'inbox' ? 'decisions' : page === 'test' ? 'tests' : 'tickets'), 'Change the project, search or filters.',
+  return empty('No matching ' + (page === 'inbox' ? 'decisions' : page === 'test' ? 'tests' : page === 'epics' ? 'epics' : 'tickets'), 'Change the project, search or filters.',
     '<button class="secondary" data-action="reset">Reset filters</button>')
 }

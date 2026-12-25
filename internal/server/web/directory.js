@@ -76,29 +76,42 @@ export function matchesStatus(t, status, asOf) {
   }
 }
 
-export function summaries(ws) {
-  const projects = new Map(ws.data.namespaces.map(p => [p, []]))
+// Only the server's qualified, resolved parent is membership. Keep hidden
+// children outside every numerator, denominator and drill-down.
+export function membership(records, selection) {
   const members = new Map()
-  for (const t of ws.records.values()) {
-    projects.get(t.project)?.push(t)
-    if (t.parent && ws.selection.has(t.project)) {
-      if (!members.has(t.parent)) members.set(t.parent, [])
-      members.get(t.parent).push(t)
+  for (const t of records.values()) {
+    if (t.type === 'epic') members.set(t.id, {items: [], complete: 0, hidden: false})
+  }
+  for (const t of records.values()) {
+    const group = members.get(t.parent)
+    if (!group || t.type === 'epic') continue
+    if (!selection.has(t.project)) group.hidden = true
+    else {
+      group.items.push(t)
+      if (terminal(t)) group.complete++
     }
   }
+  return members
+}
+
+export function summaries(ws) {
+  const projects = new Map(ws.data.namespaces.map(p => [p, []]))
+  const members = ws.members || membership(ws.records, ws.selection)
+  for (const t of ws.records.values()) projects.get(t.project)?.push(t)
   const out = new Map()
   for (const [p, items] of projects) {
     const total = status => items.filter(t => matchesStatus(t, status, ws.asOf)).length
     const frontier = items.filter(t => t.frontier).sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id))
     const epics = items.filter(t => t.type === 'epic' && !terminal(t)).sort((a, b) => b.changed.localeCompare(a.changed))
-    const children = members.get(epics[0]?.id) || []
+    const children = members.get(epics[0]?.id)
     const blocked = total('blocked')
     out.set(p, {
       project: p, status: frontier.length ? 'frontier' : blocked ? 'blocked' : 'nofront',
       backlog: total('backlog'), ready: total('ready'), testing: total('testing'),
       opened: total('opened'), finished: total('finished'), unfinished: total('unfinished'), blocked,
       frontier: frontier.length, next: frontier[0], epics: epics.length, epic: epics[0],
-      members: children.length, complete: children.filter(terminal).length
+      members: children?.items.length || 0, complete: children?.complete || 0
     })
   }
   return out

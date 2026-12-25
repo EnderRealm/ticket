@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Add scoped epic progress and cross-project member lists to Weaver.
 - Add a six-column Kanban view in Weaver Tickets with guarded drag and keyboard moves.
 - Weaver's Test page lists manual checks and evidence. Test and Inbox share guarded pass, fail and retest decisions with retry support.
 - Weaver can create and edit tickets, review conflicting changes and groom backlog items. `ticket_create` and `ticket_edit` accept a complete dependency list. An edit can clear fields explicitly in the same guarded write.

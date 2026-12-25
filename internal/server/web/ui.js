@@ -53,8 +53,8 @@ export function prose(text, records, project) {
   return result + escape(text.slice(last))
 }
 
-export function recordTitle(ws, ticket) {
-  return `<span class="record-title"><a href="${ticketLink(ticket.id)}" aria-label="Open ${escape(ticket.title)}"></a>${prose(ticket.title, ws.records, ticket.project)}</span>`
+export function recordTitle(ws, ticket, page = 'tickets') {
+  return `<span class="record-title"><a href="${rowLink(page, ticket.id)}" aria-label="Open ${escape(ticket.title)}"></a>${prose(ticket.title, ws.records, ticket.project)}</span>`
 }
 
 export function control(key, label, options, current, glyph) {

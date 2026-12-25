@@ -244,7 +244,15 @@ fieldset button { flex: 1 }
   background: var(--inverse); color: var(--surface); padding: var(--space-10) var(--space-16); border-radius: var(--radius-control);
   box-shadow: var(--shadow-toast); width: max-content; max-width: 92vw; overflow-wrap: anywhere }
 
+.member-scope, .member-progress, .epic-progress a {
+  display: flex; gap: var(--space-8); align-items: center; font-size: var(--data-size); color: var(--ink-secondary);
+}
+.member-scope { flex-wrap: wrap; overflow-wrap: anywhere }
+.member-scope .ticket-id { min-width: 0 }
+.epic-progress progress { width: 100%; height: var(--space-10); accent-color: var(--plot-purple) }
+.epic-progress a { color: var(--action); width: fit-content; margin-block: var(--space-8) }
 @container (max-width: 830px) {
+  .epic-list .ticket-line { grid-template-columns: minmax(0, 1fr) 98px 60px 90px }
   .ticket-line { grid-template-columns: minmax(0, 1fr) 98px 65px }
   .ticket-line .ref { display: flex }
   .ticket-line .col-id, .ticket-line time, .ticket-line .col-changed, .ticket-line .col-type, .ticket-line .ticket-type { display: none }
@@ -258,7 +266,13 @@ fieldset button { flex: 1 }
   .subject { gap: var(--space-8) }
   .subject .mark { width: var(--size-mark-md); height: var(--size-mark-md) }
 }
+@container (max-width: 610px) {
+  .epic-list .ticket-line { grid-template-columns: minmax(0, 1fr) 88px 68px }
+  .epic-list .priority, .epic-list .col-priority { display: none }
+}
 @container (max-width: 495px) {
+  .epic-list .ticket-line { grid-template-columns: minmax(0, 1fr) 88px }
+  .epic-list .member-progress, .epic-list .col-progress { display: none }
   .ticket-line .priority, .ticket-line .col-priority { display: none }
   .ticket-line { grid-template-columns: minmax(0, 1fr) 88px }
 }

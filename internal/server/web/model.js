@@ -1,4 +1,4 @@
-import {directory, matchesStatus} from './directory.js'
+import {directory, matchesStatus, membership} from './directory.js'
 import {projectName, terminal} from './ui.js'
 
 export function workspace(data, {asOf = Date.now(), layout: saved, selected, later: deferred, groomed = new Set()} = {}) {
@@ -21,6 +21,12 @@ export function workspace(data, {asOf = Date.now(), layout: saved, selected, lat
       changed: ticket.updated || ticket.created
     })
   }
+  const members = membership(records, selection)
+  for (const [id, group] of members) {
+    const t = records.get(id)
+    t.progress = group.items.length ? group.complete / group.items.length : -1
+    t.stage = t.progress < 0 ? 'empty' : t.progress === 1 ? 'finished' : t.progress ? 'partial' : 'pending'
+  }
   const tickets = Array.from(records.values()).filter(t => selection.has(t.project))
   const later = new Set(deferred)
   const decisions = []
@@ -36,11 +42,11 @@ export function workspace(data, {asOf = Date.now(), layout: saved, selected, lat
     if (kind === 'grooming' && groomed.has(key)) continue
     decisions.push({...ticket, kind, key, later: later.has(key)})
   }
-  return {data, asOf, layout, records, selection, projects, groups, tickets, decisions, later, groomed}
+  return {data, asOf, layout, records, members, selection, projects, groups, tickets, decisions, later, groomed}
 }
 
 export const initialFilters = page => ({
-  project: '', query: '', checks: '', type: '', priority: '', status: page === 'tickets' ? 'current' : '',
+  project: '', query: '', parent: '', stage: '', checks: '', type: '', priority: '', status: page === 'tickets' ? 'current' : '',
   kind: '', sort: page === 'tickets' ? 'changed' : 'priority', direction: page === 'tickets' ? -1 : 1
 })
 
@@ -51,6 +57,7 @@ export function matches(t, query) {
 }
 
 function compare(a, b, field) {
+  if (field === 'progress') return a.progress - b.progress
   if (field === 'testCount') return a.testCount - b.testCount
   if (field === 'priority') return a.priority - b.priority
   if (field === 'kind') {
@@ -66,6 +73,8 @@ export function filtered(ws, page, filters) {
   const inbox = page === 'inbox'
   const source = inbox ? ws.decisions : ws.tickets
   const rows = source.filter(t => {
+    if (page === 'epics' && (t.type !== 'epic' || (filters.stage && filters.stage !== t.stage))) return false
+    if (filters.parent && (filters.parent !== t.parent || t.type === 'epic')) return false
     if (page === 'test' && (t.status !== 'testing' || (filters.checks && String(t.testCount) !== filters.checks))) return false
     if (filters.project && filters.project !== t.project) return false
     if (filters.priority && Number(filters.priority) !== t.priority) return false

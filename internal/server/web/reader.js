@@ -32,6 +32,21 @@ export function relationships(ws, t) {
   })
 }
 
+function epicProgress(ws, t) {
+  const group = ws.members?.get(t.id)
+  if (!group) return ''
+  const total = group.items.length
+  return `<section class="epic-progress">
+    <h3>Selected members ${count(total)}</h3>
+    ${total ? `<progress value="${group.complete}" max="${total}" aria-label="Selected members finished"></progress>
+      <p>${group.complete} finished · ${total - group.complete} remaining</p>
+      <a href="#tickets?parent=${encodeURIComponent(t.id)}&amp;status=">View members in Tickets ${icon('right',14)}</a>` :
+      '<p>No members in selected projects.</p>'}
+    ${group.hidden ? '<p>Other projects have members. Status covers the whole epic.</p>' : ''}
+    ${ws.data.complete ? '' : '<p>Partial data. Progress includes only resolved members.</p>'}
+  </section>`
+}
+
 function related(ws, t) {
   return relationships(ws, t).map(({label, visible, hidden, missing}) =>
     `<section><h3>${label} ${count(visible.length)}</h3>
@@ -95,7 +110,7 @@ export function detail(ws, t, record, mobile = false) {
   </div>`
   const links = related(ws, t)
   return controls + `<div class="reader-grid"><div>
-    ${info}<div class="manual-slot"></div>${grooming}
+    ${info}${epicProgress(ws, t)}<div class="manual-slot"></div>${grooming}
     ${section('Question', record.question)}
     ${section('Waiting on', record.waiting_on)}
     ${record.description ? `<section class="prose">${format(record.description.trim())}</section>` : ''}

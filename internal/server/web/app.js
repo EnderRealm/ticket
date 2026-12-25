@@ -14,7 +14,7 @@ const content = $('#page')
 const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
 const phone = matchMedia('(max-width: 720px)')
-const detailPages = ['tickets', 'test']
+const detailPages = ['tickets', 'test', 'epics']
 const pages = ['inbox', 'projects', ...detailPages]
 const filters = {}
 let ws, updated, error, loading = false, page = 'inbox', focusID = ''
@@ -90,8 +90,9 @@ function route(view = history.state) {
   else if (page === 'tickets' && search) {
     const params = new URLSearchParams(search)
     filters.tickets = {...initialFilters('tickets'), project: params.get('project') || '',
-      status: params.get('status') ?? 'current', type: params.get('type') || ''}
-  } else if (ws && page === 'tickets' && filters.tickets.project && !ws.projects.includes(filters.tickets.project)) {
+      parent: params.get('parent') || '', status: params.get('status') ?? 'current', type: params.get('type') || ''}
+  } else if (ws && page === 'tickets' && ((!focusID && filters.tickets.parent) ||
+      (filters.tickets.project && !ws.projects.includes(filters.tickets.project)))) {
     filters.tickets = initialFilters('tickets')
   }
   if (ws && focusID && ws.records.has(focusID)) {
@@ -215,13 +216,24 @@ function render() {
     content.innerHTML = outsideSelection(f.project)
     return
   }
+  if (f.parent) {
+    const parent = ws.records.get(f.parent)
+    if (parent?.type !== 'epic') {
+      content.innerHTML = empty('Epic unavailable', 'Membership could not be resolved.', '<a href="#tickets">Back to tickets</a>')
+      return
+    }
+    if (!ws.selection.has(parent.project)) {
+      content.innerHTML = outsideSelection(parent.project)
+      return
+    }
+  }
   const mode = page === 'tickets' ? boardSelector(board) : ''
   const layout = board || !detailPages.includes(page) ? '' : `<div class="segments" role="group" aria-label="Details layout">
     ${[['right', 'panelRight', 'Details on right'], ['bottom', 'bottom', 'Details below'], ['hidden', 'none', 'Hide details']]
       .map(([key, glyph, label]) => `<button data-action="dock" data-value="${key}" aria-pressed="${dock === key}"
        aria-label="${label}" title="${label}">${icon(glyph)}</button>`).join('')}</div>`
   content.innerHTML = `<div class="page-title"><h1>${title(page)} <span id="total"></span></h1><div class="page-controls">${mode}${layout}</div></div>
-    ${views.toolbar(ws, page, f)}<div id="results"></div>`
+    ${views.toolbar(ws, page, f)}${views.memberScope(ws, f)}<div id="results"></div>`
   results()
 }
 
@@ -242,6 +254,11 @@ function results() {
     }
     if (!ws.selection.has(wanted.project)) {
       dest.innerHTML = outsideSelection(wanted.project)
+      return
+    }
+    if (page === 'epics' && wanted.type !== 'epic') {
+      dest.innerHTML = empty('Not an epic', 'Open this record in Tickets.',
+        '<a href="' + ticketLink(wanted.id) + '">Open ticket</a>')
       return
     }
     if (page === 'test' && wanted.status !== 'testing') {
@@ -539,7 +556,8 @@ function handle(action, value, control) {
     case 'close': if (!dialog.dataset.saving) dialog.close(); break
     case 'retry': refresh(); break
     case 'copy': copy(value); break
-    case 'url': copy(new URL(ticketLink(value), location.href).href); break
+    case 'url': copy(new URL(rowLink(page === 'epics' ? page : 'tickets', value), location.href).href); break
+    case 'clear-parent': changeFilter('parent', ''); break
     case 'reset': changeFilter('reset'); break
     case 'filters': toggleFilters(); break
     case 'kind': changeFilter('kind', value); break
