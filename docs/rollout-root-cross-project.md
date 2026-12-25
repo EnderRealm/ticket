@@ -157,7 +157,7 @@ Run these checks with the installed tools, not the test suite, and record each r
 - [ ] **Complete rollup.** All children done gives the epic `done`, with `closed` equal to the latest child completion. Reopening a foreign child gives `open` with no `closed`. The tk CLI (`tk query`), MCP, the weft board, loom and shuttle all agree.
 - [ ] **Degraded rollup.** With an unreadable file in any namespace, the epic reads neither done nor closed, `complete: false` names the file, and weft, loom and shuttle show it as incomplete rather than done.
 - [ ] **Child repository routing.** weft and warp `/work` launch each child in its own project's registered checkout and never in the epic's. A child whose project has no checkout on this machine is blocked visibly.
-- [ ] **No Root verification or run.** `tk verify` (with or without `--dir`), `ticket_verify`, the TUI spawn, weft launch and warp `/work` all refuse a Root leaf, naming that Root has no repository.
+- [ ] **No Root verification or run.** `tk verify` (with or without `--dir`), `ticket_verify`, weft launch and warp `/work` all refuse a Root leaf, naming that Root has no repository.
 - [ ] **Local-only auto-close.** In repo A, a commit that names `Closes: <B>/<id>` or `Closes: _root/<id>` closes nothing. A commit closing an A ticket closes it once.
 
 ### 9. Adoption

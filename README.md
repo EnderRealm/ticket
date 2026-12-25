@@ -128,6 +128,8 @@ This project uses a CLI ticket system for task management. Run `tk help` when yo
 
 Claude Opus picks it up naturally from there. Other models may need additional guidance.
 
+If you used tk's old terminal browser, Loom's dashboard, Bobbin or NextBoard, [Moving to the tk dashboard](docs/ui-migration.md) lists the supported route for each job.
+
 ## Usage
 
 `tk help` (or `tk --help`) prints the command index below. `tk <command> --help`, or `tk help <command>`, prints that command's own help: what it does, its flags and examples.

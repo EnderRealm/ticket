@@ -104,6 +104,8 @@ Start locally after `ticket/let-delegate-client-0405` has landed. Embed the app 
 | Session summaries | `loom/expose-loom-session-5672` | Loom |
 | Knowledge review contract | `loom/expose-scoped-loom-244b` | Loom |
 
-The two Loom items supply missing data and review operations. Shuttle already serves the v2 interfaces for jobs, questions, books and observers. Report rework and corrected promotion depend on `shuttle/carry-reviewer-instructions-3108` and `shuttle/apply-corrected-grooming-8ba7`. Bobbin provides the decision model. NextBoard continues to run separately.
+The two Loom items supply missing data and review operations. Shuttle already serves the v2 interfaces for jobs, questions, books and observers. Report rework and corrected promotion depend on `shuttle/carry-reviewer-instructions-3108` and `shuttle/apply-corrected-grooming-8ba7`. Bobbin provides the decision model.
+
+NextBoard runs beside the dashboard for a temporary compatibility period that ends after `nextboard/verify-books-next-70ac`. The epic [`_root/retire-tk-ui-eaa0`](../ui-migration.md#tracking-tickets) tracks all four retirements: `tk ui`, `loom ui`, Bobbin and NextBoard. [Moving to the tk dashboard](../ui-migration.md) lists the route to use for each job until its replacement is confirmed.
 
 Hosted acceptance stays with `ticket/provide-browser-ticket-46d1`, after `ticket/activate-hosted-tk-7eda`. Local dashboard work neither activates a production store nor cuts over clients.
