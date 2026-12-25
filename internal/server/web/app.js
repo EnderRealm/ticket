@@ -4,7 +4,7 @@ import {books} from './books.js'
 import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
 import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
-import {knowledge, loadKnowledge} from './knowledge.js'
+import {knowledge, loadKnowledge, renderCitations} from './knowledge.js'
 import {Loom} from './loom.js'
 import {clearChecks, testControls} from './manual.js'
 import {metrics} from './metrics.js'
@@ -236,8 +236,9 @@ function attachProviders() {
   ws.jobs = jobs(ws)
 }
 
-function redrawProviders() {
-  if (resources[page] || page === 'projects' || (page === 'tickets' && loaded && !dialog.open)) {
+function redrawProviders(provider) {
+  const resourceChanged = resources[page] && !(provider === shuttle && page === 'knowledge')
+  if (resourceChanged || page === 'projects' || (page === 'tickets' && loaded && !dialog.open)) {
     const view = viewState()
     const query = document.activeElement === $('#query') ? [$('#query').selectionStart,$('#query').selectionEnd] : null
     render()
@@ -322,7 +323,8 @@ async function ensureLoom() {
     return
   }
   if (ws?.loom !== data) return
-  if (['sessions','activity','metrics','knowledge'].includes(page)) redrawProviders()
+  if (['sessions','activity','metrics'].includes(page)) redrawProviders()
+  if (page === 'knowledge') renderCitations($('#detail'),ws,data.knowledge?.byID?.get(selectedID))
   if (page === 'runs' && reading) {
     jobEvidence($('#detail'),ws,ws.jobs.all.find(r => r.id === selectedID),{loom,signal:reading.signal})
   }
@@ -345,7 +347,7 @@ async function ensureJobs() {
   }
   if (!ws || shuttle.data !== data) return
   attachProviders()
-  redrawProviders()
+  redrawProviders(shuttle)
 }
 
 async function refreshShuttle() {
@@ -362,7 +364,7 @@ async function refreshShuttle() {
   }
   if (ws?.data !== graph || (attempted !== shuttle.data && shuttle.data.state === 'loading')) return
   attachProviders()
-  redrawProviders()
+  redrawProviders(shuttle)
 }
 
 function openSettings() {
@@ -374,7 +376,7 @@ function openSettings() {
     if (!ws || host !== ws.shuttle.host || !saveLocal('notebookProjects.' + host, mapping)) return
     ws.notebookProjects = mapping
     delete ws.catalogs.observers
-    redrawProviders()
+    redrawProviders(shuttle)
   })
 }
 

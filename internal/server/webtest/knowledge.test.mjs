@@ -80,3 +80,31 @@ test('a filing needs a reviewed check and a choice, with a prior write taking pr
   assert.deepEqual(file(duplicates),{...common,create:true})
   assert.deepEqual(file({...duplicates,filed_as:'loom/new-4567'}),{...common,ticket:'loom/new-4567'})
 })
+
+test('late sessions update just the citation and leave the current reader in place', async () => {
+  globalThis.location = {origin:'http://localhost'}
+  const {renderCitations} = await import('../web/knowledge.js')
+  const item = {sources:[{project:'loom'},{project:'ticket',session:'source'}]}
+  const link = {dataset:{citation:'1'}}
+  const reader = Object.freeze({querySelectorAll(selector) {
+    assert.equal(selector,'[data-citation]')
+    return [link]
+  }})
+  const loom = {state:'loading',rows:[],byID:new Map()}
+  renderCitations(reader,{loom},item)
+  assert.match(link.innerHTML,/Reading sessions/)
+  loom.state = 'offline'
+  renderCitations(reader,{loom},item)
+  assert.match(link.innerHTML,/Sessions unavailable/)
+  const session = {agent:'codex-cli',session_id:'source',projects:['ticket'],id:'codex-cli/source'}
+  loom.rows.push(session)
+  loom.byID.set(session.id,session)
+  loom.state = 'ready'
+  renderCitations(reader,{loom},item)
+  assert.match(link.innerHTML,/href="#sessions\/codex-cli\/source"/)
+  loom.rows.push({...session,agent:'other'})
+  renderCitations(reader,{loom},item)
+  assert.match(link.innerHTML,/No unique session/)
+  renderCitations(null,{loom},item)
+  renderCitations(reader,{loom},undefined)
+})

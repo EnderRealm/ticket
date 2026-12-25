@@ -59,18 +59,26 @@ function receipt(ws) {
     (result?.ticket ? `<div class="job-summary">${escape((result.ticket.outcome || 'Filed').replaceAll('_',' '))} ${ticketReference(ws,result.ticket.id)}</div>` : '')
 }
 
+// Session reports can finish after someone has already chosen a comparison.
+export function renderCitations(panel,ws,item) {
+  if (!panel || !item) return
+  for (const node of panel.querySelectorAll('[data-citation]')) {
+    const source = item.sources[node.dataset.citation]
+    const row = sourceSession(ws,source)
+    const state = ws.loom.state === 'loading' ? 'Reading sessions…' :
+      ws.loom.state === 'offline' ? 'Sessions unavailable' : 'No unique session in this selection'
+    node.innerHTML = row ? sessionLink(ws,row) : `<p>${escape(source.session)} · ${state}</p>`
+  }
+}
+
 function sources(ws,r,format) {
   const evidence = (r.evidence || []).map(e => `<div class="evidence">
     <strong>${escape(e.path)}${e.line ? ' · ' + escape(e.line) : ''}</strong>
     ${e.commit ? `<p>${escape(e.commit)}</p>` : ''}${e.note ? `<p>${format(e.note)}</p>` : ''}</div>`).join('')
-  const links = r.sources.map(s => {
-    const row = sourceSession(ws,s)
-    return `<div class="evidence">
+  const links = r.sources.map((s,i) => `<div class="evidence">
       <strong>${escape([s.role,s.project,s.date].filter(Boolean).join(' · '))}</strong>
       ${s.note ? `<p>${format(s.note)}</p>` : ''}
-      ${row ? sessionLink(ws,row) : s.session ? `<p>${escape(s.session)} · ${ws.loom.state === 'loading' ?
-        'Reading sessions…' : 'No unique session in this selection'}</p>` : ''}</div>`
-  }).join('')
+      ${s.session ? `<div data-citation="${i}"></div>` : ''}</div>`).join('')
   const tickets = [...new Set([...r.tickets,r.filed_as].filter(id => inScope(ws,id)))]
   return `<section><h3>Evidence and sources ${count(r.records)}</h3>
     ${evidence + links || '<p>No evidence recorded.</p>'}
@@ -127,6 +135,7 @@ async function renderItem(panel,ws,row,{mobile,signal,knowledgeChanged}) {
       ${r.state === 'candidate' ? '<section class="comparison"></section>' : ''}
       <section><details class="raw-record"><summary>Source document</summary><div class="prose">${format(r.body)}</div></details></section>
       </div><aside>${sources(ws,r,format)}</aside></div>`
+    renderCitations(panel,ws,r)
     const compare = panel.querySelector('.comparison')
     if (compare) comparison(compare,ws,r,signal)
     for (const button of panel.querySelectorAll('[data-decision]')) {
