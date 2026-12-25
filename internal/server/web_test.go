@@ -85,7 +85,7 @@ func TestWeaverDashboard(t *testing.T) {
 	}
 	for _, id := range []string{"warp/same-1234", "loom/same-1234"} {
 		item := mk(id, ticket.TypeFeature, ticket.StatusTesting, "_root/idea-0001")
-		item.Body = "\n## Description\n\nOnly visible in detail.\n\n## Acceptance Criteria\n\n- Visible\n  test: Check the screen.\n- Reviewed\n"
+		item.Body = "\n## Description\n\nOnly visible in detail.\n\n## Acceptance Criteria\n\n- Visible\n  test: Check the screen.\n- Reviewed\n  verify: go test ./...\n- Mobile\n  test: Check phone.\n"
 		if err := ms.Create(item); err != nil {
 			t.Fatal(err)
 		}
@@ -96,12 +96,13 @@ func TestWeaverDashboard(t *testing.T) {
 		Frontier, Blocked bool
 		Parent, Revision  string
 		HasCriteria       bool `json:"has_criteria"`
-		TestCount         int  `json:"test_count"`
+		Checks            []manualCheck
+		TestCount         int `json:"test_count"`
 	}
 	for _, token := range []string{ownerToken, clientToken} {
 		status, body := apiGet(t, srv.url, token, "/api/dashboard")
 		if status != 200 || bytes.Contains(body, []byte("Only visible in detail.")) ||
-			bytes.Contains(body, []byte("Check the screen.")) {
+			bytes.Contains(body, []byte("verify: go test")) {
 			t.Fatalf("unexpected dashboard (%d): %s", status, body)
 		}
 		var d struct {
@@ -135,7 +136,7 @@ func TestWeaverDashboard(t *testing.T) {
 		}
 		for _, id := range []string{"warp/same-1234", "loom/same-1234"} {
 			got := byID[id]
-			if got.Parent != "_root/idea-0001" || !got.HasCriteria || got.TestCount != 1 || got.Revision == "" {
+			if got.Parent != "_root/idea-0001" || !got.HasCriteria || got.TestCount != 2 || len(got.Checks) != 2 || got.Checks[0].Instruction != "Check the screen." || got.Checks[1].Criterion != "Mobile" || got.Revision == "" {
 				t.Fatalf("bad testing summary for %s: %+v", id, got)
 			}
 			record := mustPost(t, srv.url, token, "ticket_show", map[string]any{"id": id})
@@ -144,5 +145,43 @@ func TestWeaverDashboard(t *testing.T) {
 				t.Fatalf("detail for %s: %v", id, record)
 			}
 		}
+	}
+}
+
+func TestWeaverManualResult(t *testing.T) {
+	root, ms := fixture(t)
+	item := mk("warp/test-0007", ticket.TypeBug, ticket.StatusTesting, "")
+	item.Body = "\n## Acceptance Criteria\n\n- Small\n  test: Read the header.\n- Build\n  verify: go test ./...\n- Large\n  test: Compare columns.\n"
+	if err := ms.Create(item); err != nil {
+		t.Fatal(err)
+	}
+	srv := start(t, root, ms)
+	show := func() map[string]any {
+		return mustPost(t, srv.url, clientToken, "ticket_show", map[string]any{"id": item.ID})
+	}
+	act := func(verb string) map[string]any {
+		return map[string]any{"id": item.ID, "precondition": show()["precondition"], "action_id": verb, "transition": verb, "note": "Checked the affected columns"}
+	}
+	fail := act("fail")
+	fail["checks"] = []int{2}
+	apply := func(args map[string]any) map[string]any {
+		return mustPost(t, srv.url, ownerToken, "ticket_apply_action", args)
+	}
+	stale := act("pass")
+	apply(fail)
+	if apply(fail)["replayed"] != true {
+		t.Fatal("failed check was duplicated")
+	}
+	code, body := apiPost(t, srv.url, ownerToken, "ticket_apply_action", stale)
+	wantError(t, "stale pass", code, body, http.StatusConflict, kindPreconditionConflict)
+	result := show()
+	checks := result["last_test"].(map[string]any)["checks"].([]any)
+	if len(checks) != 1 || checks[0].(map[string]any)["text"] != "Large" || result["status"] != "ready" {
+		t.Fatalf("failed steps: %v", result)
+	}
+	apply(act("retest"))
+	apply(act("pass"))
+	if show()["status"] != "done" {
+		t.Fatal("other client cannot see pass")
 	}
 }

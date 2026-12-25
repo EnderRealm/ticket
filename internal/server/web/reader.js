@@ -95,7 +95,7 @@ export function detail(ws, t, record, mobile = false) {
   </div>`
   const links = related(ws, t)
   return controls + `<div class="reader-grid"><div>
-    ${info}${grooming}
+    ${info}<div class="manual-slot"></div>${grooming}
     ${section('Question', record.question)}
     ${section('Waiting on', record.waiting_on)}
     ${record.description ? `<section class="prose">${format(record.description.trim())}</section>` : ''}

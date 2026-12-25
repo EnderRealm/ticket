@@ -745,6 +745,11 @@ in ticket details opens the editor. Review competing changes before saving a mer
 draft. **Keep in backlog** and **Acknowledge** dismiss the current revision from this
 browser's Inbox. **Mark ready** updates the ticket. It does not start a run.
 
+Use **Test** to search waiting tickets by title, ID or manual instructions. Choose
+Pass or Fail for each step. A pass needs every step checked, and a failure needs
+a note and at least one failed step. If delivery is uncertain, Retry reuses the
+same action ID. Open the ticket to undo a result while the status and commit agree.
+
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list
 or hide them. A ticket shows its criteria, history, parent, members, links and blocking

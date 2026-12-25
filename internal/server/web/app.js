@@ -1,19 +1,21 @@
 import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
 import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
+import {clearChecks, testControls} from './manual.js'
 import {filtered, initialFilters, matches, workspace} from './model.js'
 import {projects, projectControls} from './projects.js'
 import {detail} from './reader.js'
 import {settings} from './settings.js'
-import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, stamp, ticketLink, title, toast} from './ui.js'
+import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, rowLink, stamp, ticketLink, title, toast} from './ui.js'
 import * as views from './views.js'
 
 const content = $('#page')
 const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
 const phone = matchMedia('(max-width: 720px)')
-const pages = ['inbox', 'projects', 'tickets']
-const filters = {inbox: initialFilters('inbox'), tickets: initialFilters('tickets')}
+const detailPages = ['tickets', 'test']
+const pages = ['inbox', 'projects', ...detailPages]
+const filters = {}
 let ws, updated, error, loading = false, page = 'inbox', focusID = ''
 let refreshing, reading, loaded
 const batch = 100
@@ -66,13 +68,16 @@ function route(view = history.state) {
   const [dest, ...parts] = path.split('/')
   page = pages.includes(dest) ? dest : 'inbox'
   try {
-    focusID = page === 'tickets' ? decodeURIComponent(parts.join('/')) : ''
+    focusID = detailPages.includes(page) ? decodeURIComponent(parts.join('/')) : ''
   } catch {
     // A malformed reference must go through the missing-record path.
     focusID = parts.join('/')
   }
   if (!ws || view?.connectionID !== connectionID || view?.page !== page) view = null
   if (view?.filters) filters[page] = view.filters
+  else if (detailPages.includes(page) && page !== 'tickets' && search) {
+    filters[page] = {...initialFilters(page), project: new URLSearchParams(search).get('project') || ''}
+  }
   else if (page === 'tickets' && search) {
     const params = new URLSearchParams(search)
     filters.tickets = {...initialFilters('tickets'), project: params.get('project') || '',
@@ -82,9 +87,8 @@ function route(view = history.state) {
   }
   if (ws && focusID && ws.records.has(focusID)) {
     if (!view && dock === 'hidden') dock = 'right'
-    const f = filters.tickets
-    if (!filtered(ws, 'tickets', f).result.some(t => t.id === focusID)) {
-      filters.tickets = {...initialFilters('tickets'), status: ''}
+    if (!filtered(ws, page, filters[page]).result.some(t => t.id === focusID)) {
+      filters[page] = {...initialFilters(page), status: ''}
     }
   }
   start = view?.start || 0
@@ -161,8 +165,8 @@ function resetConnection(reason) {
   error = reason
   connectionID = performance.timeOrigin + performance.now()
   loading = false
-  filters.inbox = initialFilters('inbox')
-  filters.tickets = initialFilters('tickets')
+  clearChecks()
+  for (const key of ['inbox', ...detailPages]) filters[key] = initialFilters(key)
   if (connected()) refresh()
   else render()
 }
@@ -201,7 +205,7 @@ function render() {
     content.innerHTML = outsideSelection(f.project)
     return
   }
-  const layout = page !== 'tickets' ? '' : `<div class="segments" role="group" aria-label="Details layout">
+  const layout = !detailPages.includes(page) ? '' : `<div class="segments" role="group" aria-label="Details layout">
     ${[['right', 'panelRight', 'Details on right'], ['bottom', 'bottom', 'Details below'], ['hidden', 'none', 'Hide details']]
       .map(([key, glyph, label]) => `<button data-action="dock" data-value="${key}" aria-pressed="${dock === key}"
        aria-label="${label}" title="${label}">${icon(glyph)}</button>`).join('')}</div>`
@@ -229,6 +233,11 @@ function results() {
       dest.innerHTML = outsideSelection(wanted.project)
       return
     }
+    if (page === 'test' && wanted.status !== 'testing') {
+      dest.innerHTML = empty('Test no longer pending', 'This ticket has left the testing queue.',
+        '<a class="secondary" href="#test">Back to Test</a> <a href="' + ticketLink(wanted.id) + '">Open ticket</a>')
+      return
+    }
   }
   const tabs = inbox ? views.inboxTabs(rows, f) : ''
   if (!all.length) {
@@ -246,7 +255,7 @@ function results() {
   const details = !inbox && (phone.matches ? Boolean(focusID) : dock !== 'hidden')
   const list = all.slice(start, end)
   dest.innerHTML = tabs + `<div class="workspace ${details ? dock : 'hidden'}">
-    ${inbox ? views.inbox(ws, list, f) : views.tickets(ws, list, f, selected.id)}
+    ${inbox ? views.inbox(ws, list, f) : views.tickets(ws, list, f, selected.id, page)}
     ${details ? '<article id="detail" class="panel scroll"></article>' : ''}
   </div>`
   const table = $('.list')
@@ -267,6 +276,8 @@ async function readTicket(ticket) {
   panel.dataset.restore = detailTop
   const show = record => {
     panel.innerHTML = detail(ws, ticket, record, phone.matches)
+    const slot = panel.querySelector('.manual-slot')
+    if (slot) testControls(slot, ws, ticket, record, recordedTest)
     panel.scrollTop = Number(panel.dataset.restore) || 0
   }
   // Presentation changes reuse only the current graph's selected object.
@@ -286,6 +297,20 @@ async function readTicket(ticket) {
     panel.innerHTML = empty('Cannot load ticket', err.message,
       `<button class="secondary" data-action="retry">Refresh</button>${button('dismiss', 'Close details', 'close')}`)
   }
+}
+
+async function recordedTest(id, transition) {
+  if (page === 'test' && id === selectedID) {
+    const list = filtered(ws, page, filters.test).result
+    const index = list.findIndex(t => t.id === id)
+    selectedID = (list[index + 1] || list[index - 1])?.id || ''
+    focusID = focusID ? selectedID : ''
+    history.replaceState(null, '', rowLink('test', focusID))
+    detailTop = 0
+  }
+  await refresh()
+  const label = {pass: 'Test passed', fail: 'Failure recorded', retest: 'Returned to testing'}[transition]
+  toast(error ? label + '. Refresh to see the latest state.' : label)
 }
 
 async function savedTicket(result) {
@@ -353,13 +378,13 @@ function changeFilter(key, value) {
   else f[key] = value
   start = 0
   end = batch
-  if (page === 'tickets') {
+  if (detailPages.includes(page)) {
     const keep = key !== 'reset' && selectedID && filtered(ws, page, filters[page]).result.some(t => t.id === selectedID)
     if (!keep) {
       selectedID = focusID = ''
       listTop = detailTop = 0
     }
-    history.replaceState(null, '', focusID ? ticketLink(focusID) : '#tickets')
+    history.replaceState(null, '', rowLink(page, focusID))
   }
   if (key === 'query') {
     results()
@@ -387,7 +412,7 @@ function selectRow(id, arrow = false) {
   const view = viewState()
   if (!arrow) {
     history.replaceState(view, '')
-    history.pushState(null, '', ticketLink(id))
+    history.pushState(null, '', rowLink(page, id))
     if (dock === 'hidden') dock = 'right'
   }
   focusID = selectedID = id
@@ -406,11 +431,11 @@ function selectRow(id, arrow = false) {
     link.focus({preventScroll: true})
     link.scrollIntoView({block: 'nearest'})
   }
-  history.replaceState(viewState(), '', ticketLink(id))
+  history.replaceState(viewState(), '', rowLink(page, id))
 }
 
 function moveSelection(delta) {
-  const rows = filtered(ws, page, filters.tickets).result
+  const rows = filtered(ws, page, filters[page]).result
   const index = rows.findIndex(t => t.id === selectedID)
   if (index >= 0 && rows[index + delta]) selectRow(rows[index + delta].id, true)
 }
@@ -445,7 +470,7 @@ function closeReader() {
     return
   }
   focusID = ''
-  history.replaceState(null, '', '#tickets')
+  history.replaceState(null, '', rowLink(page))
   results()
   const list = $('.list')
   if (list) {
@@ -538,7 +563,7 @@ document.addEventListener('input', event => {
 })
 document.addEventListener('keydown', event => {
   if (dialog.open || event.target.matches('input, select, textarea') || event.metaKey || event.ctrlKey || event.altKey) return
-  if (page === 'tickets' && !phone.matches && $('.ticket-list') &&
+  if (detailPages.includes(page) && !phone.matches && $('.ticket-list') &&
       (event.target === document.body || event.target.closest('.ticket-list .record')) &&
       (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
     event.preventDefault()
@@ -568,4 +593,5 @@ window.addEventListener('hashchange', () => route())
 narrow.addEventListener('change', () => updateRail(!narrow.matches))
 phone.addEventListener('change', render)
 updateRail(!narrow.matches)
+for (const key of ['inbox', ...detailPages]) filters[key] = initialFilters(key)
 route()

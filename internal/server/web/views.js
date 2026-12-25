@@ -2,13 +2,14 @@ import {icon, mark} from './icons.js'
 import {metricFilters} from './directory.js'
 import {typeLabel} from './reader.js'
 import {projectRail} from './projects.js'
-import {age, badge, button, control, count, empty, escape, idButton, priority, projectName, prose, stamp, statuses, ticketLink, title} from './ui.js'
+import {age, badge, button, control, count, empty, escape, idButton, priority, projectName, prose, rowLink, stamp, statuses, title} from './ui.js'
 
 export function rail(ws, page) {
   const tabs = [
     ['inbox', 'inbox', 'Inbox', ws?.decisions.length],
     ['projects', 'grid', 'Projects'],
-    ['tickets', 'ticket', 'Tickets']
+    ['tickets', 'ticket', 'Tickets'],
+    ['test', 'lab', 'Test', ws?.tickets.filter(t => t.status === 'testing').length]
   ]
   const nav = tabs.map(([key, glyph, label, size]) =>
     `<a href="#${key}" title="${label}" ${key === page ? 'aria-current="page"' : ''}>
@@ -19,25 +20,28 @@ export function rail(ws, page) {
 const kinds = {answer: ['Answer', 'reply'], test: ['Test', 'lab'], grooming: ['Grooming', 'list']}
 const sortLabels = {
   priority: 'Priority', title: 'Title', id: 'ID', project: 'Project', changed: 'Updated',
-  age: 'Waiting', kind: 'Decision', status: 'Status', type: 'Type'
+  age: 'Waiting', testCount: 'Checks', kind: 'Decision', status: 'Status', type: 'Type'
 }
 
 export function toolbar(ws, page, f) {
   const inbox = page === 'inbox'
+  const testing = page === 'test'
   const projectOptions = [['', 'All selected'], ...ws.projects.map(p => [p, projectName(p)])]
   const states = inbox ? [['', 'All pending'], ['now', 'Up next'], ['later', 'Later']] :
     [['current', 'Active + recent'], ['', 'All statuses'], ...statuses.map(s => [s, title(s)]), ...metricFilters]
-  const sorts = inbox ? ['priority', 'project', 'kind', 'age', 'title'] : ['changed', 'priority', 'status', 'project', 'title', 'id', 'type']
+  const sorts = testing ? ['priority','title','project','id','testCount','type','changed'] : inbox ? ['priority', 'project', 'kind', 'age', 'title'] : ['changed', 'priority', 'status', 'project', 'title', 'id', 'type']
   const types = [['', 'All types'], ['feature', 'Features'], ['bug', 'Bugs']]
   if (!inbox) types.push(['epic', 'Epics'])
   const priorities = [['', 'All priorities'], ...[0, 1, 2, 3, 4].map(i => [String(i), 'P' + i])]
+  const stepCounts = testing && [...new Set(ws.tickets.filter(t => t.status === 'testing').map(t => t.testCount))]
+    .sort((a,b) => a-b).map(n => [String(n), n + (n === 1 ? ' check' : ' checks')])
   return `<div class="toolbar">
     ${control('project', 'Project', projectOptions, f.project, 'folder')}
     <label class="query">${icon('search')}<input id="query" type="search" autocomplete="off"
       placeholder="Search ${page}" aria-label="Search ${page}" value="${escape(f.query)}"></label>
     <button type="button" class="square filter-toggle" data-action="filters" aria-expanded="false" aria-label="Filters and sorting">${icon('filter')}</button>
     <div class="filters">
-      ${control('status', inbox ? 'Queue' : 'Status', states, f.status, inbox ? 'inbox' : 'all')}
+      ${testing ? control('checks', 'Check count', [['','All checks'], ...stepCounts], f.checks, 'lab') : control('status', inbox ? 'Queue' : 'Status', states, f.status, inbox ? 'inbox' : 'all')}
       ${control('type', 'Ticket type', types, f.type, 'feature')}
       ${control('priority', 'Priority', priorities, f.priority, 'priority')}
       <div class="sort">
@@ -62,8 +66,8 @@ function subject(ws, ticket, text) {
     <div class="ref">${idButton(ticket.id)}</div></div></div>`
 }
 
-function opener(ticket) {
-  return `<a class="row-hit" href="${ticketLink(ticket.id)}" aria-label="Open ${escape(ticket.title)}"></a>`
+function opener(ticket, page = 'tickets') {
+  return `<a class="row-hit" href="${rowLink(page, ticket.id)}" aria-label="Open ${escape(ticket.title)}"></a>`
 }
 
 export function inboxTabs(rows, filters) {
@@ -93,15 +97,16 @@ export function inbox(ws, rows, filters) {
   </div>`
 }
 
-export function tickets(ws, rows, filters, selected) {
+export function tickets(ws, rows, filters, selected, page) {
+  const testing = page === 'test'
   return `<div class="panel scroll list ticket-list${filters.project ? ' single' : ''}">
     <div class="columns ticket-line">
-      ${heading(filters, 'id')}${heading(filters, 'title', 'Ticket')}${heading(filters, 'status')}
+      ${heading(filters, 'id')}${heading(filters, 'title', 'Ticket')}${heading(filters, testing ? 'testCount' : 'status')}
       ${heading(filters, 'priority')}${heading(filters, 'type')}${heading(filters, 'changed')}
     </div>
     ${rows.map(t => `<div class="record ticket-line" data-id="${escape(t.id)}" ${t.id === selected ? 'aria-current="true"' : ''}>
-      ${opener(t)}<span class="col-id">${idButton(t.id)}</span>${subject(ws, t, t.title)}
-      ${badge(t.status)}${priority(t)}${typeLabel(t.type)}
+      ${opener(t, page)}<span class="col-id">${idButton(t.id)}</span>${subject(ws, t, t.title)}
+      ${testing ? `<span class="test">${t.testCount ? t.testCount + (t.testCount === 1 ? ' check' : ' checks') : 'No steps'}</span>` : badge(t.status)}${priority(t)}${typeLabel(t.type)}
       <time title="${stamp(t.changed)}">${new Date(t.changed).toLocaleDateString(undefined, {month:'short', day:'numeric'})}</time>
     </div>`).join('')}
   </div>`
@@ -112,7 +117,8 @@ export function noMatches(ws, page) {
     '<a href="#projects" class="primary">View projects</a>')
   if (!ws.data.complete) return empty('No matches in this partial view', 'Some tickets could not be read. Refresh to try again.')
   if (page === 'inbox' && !ws.decisions.length) return empty('Inbox clear', 'No ticket decisions are waiting in your selected projects.')
+  if (page === 'test' && !ws.tickets.some(t => t.status === 'testing')) return empty('Testing queue clear', 'No selected tickets are waiting for tests.')
   if (page === 'tickets' && !ws.tickets.length) return empty('No tickets', 'There are no tickets in your selected projects.')
-  return empty('No matching ' + (page === 'tickets' ? 'tickets' : 'decisions'), 'Change the project, search or filters.',
+  return empty('No matching ' + (page === 'inbox' ? 'decisions' : page === 'test' ? 'tests' : 'tickets'), 'Change the project, search or filters.',
     '<button class="secondary" data-action="reset">Reset filters</button>')
 }

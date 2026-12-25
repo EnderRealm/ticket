@@ -115,7 +115,7 @@ main { padding: var(--page-start) var(--page-gutter) var(--space-20); overflow: 
 }
 .toolbar, .filters { gap: var(--toolbar-gap); font-size: var(--data-size) }
 .toolbar > .control { flex: 0 1 150px }
-.control, .query, input:not([type=checkbox]), textarea {
+.control, .query, input:not([type=checkbox],[type=radio]), textarea {
   min-width: 0; width: 100%; padding-inline: var(--space-10);
   border: var(--panel-border); border-radius: var(--control-radius);
   height: var(--control-height); background: var(--control-bg); color: var(--control-text);

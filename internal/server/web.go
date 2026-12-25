@@ -33,12 +33,18 @@ type dashboardJSON struct {
 
 // Keep derived fields outside the summary. Ticket extra fields share the
 // summary's top level and may have the same names.
+type manualCheck struct {
+	Criterion   string `json:"criterion"`
+	Instruction string `json:"instruction"`
+}
+
 type dashboardRow struct {
 	Ticket      json.Marshaler `json:"ticket"`
 	Frontier    bool           `json:"frontier,omitempty"`
 	Blocked     bool           `json:"blocked,omitempty"`
 	Parent      string         `json:"parent,omitempty"`
 	HasCriteria bool           `json:"has_criteria,omitempty"`
+	Checks      []manualCheck  `json:"checks,omitempty"`
 	TestCount   int            `json:"test_count,omitempty"`
 	Revision    string         `json:"revision,omitempty"`
 }
@@ -77,8 +83,11 @@ func (a *api) dashboard(w http.ResponseWriter, r *http.Request) {
 			criteria := ticket.ParseCriteria(ticket.AcceptanceCriteria(t.Body))
 			row.HasCriteria = len(criteria) > 0
 			for _, criterion := range criteria {
-				if criterion.Test {
+				if criterion.Kind() == ticket.CriterionTest {
 					row.TestCount++
+					if t.Status == ticket.StatusTesting {
+						row.Checks = append(row.Checks, manualCheck{Criterion: criterion.Text, Instruction: criterion.TestText})
+					}
 				}
 			}
 		}

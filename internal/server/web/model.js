@@ -17,7 +17,7 @@ export function workspace(data, {asOf = Date.now(), layout: saved, selected, lat
     const project = ticket.id.split('/')[0]
     records.set(ticket.id, {
       ...ticket, project, parent: row.parent, blocked: Boolean(row.blocked), frontier: Boolean(row.frontier),
-      hasCriteria: Boolean(row.has_criteria), testCount: row.test_count || 0, revision: row.revision,
+      hasCriteria: Boolean(row.has_criteria), testCount: row.test_count || 0, checks: row.checks || [], revision: row.revision,
       changed: ticket.updated || ticket.created
     })
   }
@@ -40,17 +40,18 @@ export function workspace(data, {asOf = Date.now(), layout: saved, selected, lat
 }
 
 export const initialFilters = page => ({
-  project: '', query: '', type: '', priority: '', status: page === 'tickets' ? 'current' : '',
+  project: '', query: '', checks: '', type: '', priority: '', status: page === 'tickets' ? 'current' : '',
   kind: '', sort: page === 'tickets' ? 'changed' : 'priority', direction: page === 'tickets' ? -1 : 1
 })
 
 export function matches(t, query) {
   if (!query) return true
-  const text = [t.id, t.title, projectName(t.project), t.question, ...(t.tags || [])].join(' ').toLowerCase()
+  const text = [t.id, t.title, projectName(t.project), t.question, ...(t.tags || []), ...(t.checks || []).map(c => c.criterion + ' ' + c.instruction)].join(' ').toLowerCase()
   return query.toLowerCase().trim().split(/\s+/).every(word => text.includes(word))
 }
 
 function compare(a, b, field) {
+  if (field === 'testCount') return a.testCount - b.testCount
   if (field === 'priority') return a.priority - b.priority
   if (field === 'kind') {
     const kinds = ['answer', 'test', 'report', 'grooming']
@@ -65,6 +66,7 @@ export function filtered(ws, page, filters) {
   const inbox = page === 'inbox'
   const source = inbox ? ws.decisions : ws.tickets
   const rows = source.filter(t => {
+    if (page === 'test' && (t.status !== 'testing' || (filters.checks && String(t.testCount) !== filters.checks))) return false
     if (filters.project && filters.project !== t.project) return false
     if (filters.priority && Number(filters.priority) !== t.priority) return false
     if (filters.type && filters.type !== t.type) return false

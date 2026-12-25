@@ -170,6 +170,7 @@ are omitted.
 | `blocked` | Open or ready work with an unresolved dependency or a `waiting_on` value. |
 | `parent` | Qualified parent of a valid member. |
 | `has_criteria`, `test_count` | Whether any criteria parsed and the number marked for a person on a nonterminal ticket. |
+| `checks` | For tickets in testing only, the ordered manual criteria and instructions (`criterion`, `instruction`). Their 1-based positions are the `checks` indexes for a failure. Absent when there are none. |
 | `revision` | Opaque ticket version. Compare with `ticket_show`’s `precondition` before showing the detail alongside its summary. |
 
 Use `POST /api/ticket_show` with the qualified ID for text, notes and the current

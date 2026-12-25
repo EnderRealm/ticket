@@ -48,3 +48,16 @@ dialog[data-saving] [data-action=close] { opacity: .5; pointer-events: none }
   .editor-fields { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .editor-fields label:has([name=project]) { grid-column: 1/-1 }
 }
+
+.test-decision { background: var(--surface-quiet); padding: var(--space-14); border: var(--panel-border); border-radius: var(--radius-control) }
+.test-decision fieldset { padding-block: var(--space-8); border-bottom: var(--row-divider) }
+.test-decision legend { font-weight: var(--title-weight) }
+.test-decision .prose { font-size: var(--type-label) }
+.outcomes, .record-test, .evidence { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-10) }
+.evidence { font-size: var(--type-meta); padding-bottom: var(--space-12) }
+.outcomes label { display: flex; white-space: nowrap; min-height: var(--control-height); align-items: center; border-radius: var(--radius-control); padding: var(--space-6) var(--space-10);
+  border: var(--panel-border); background: var(--surface); cursor: pointer }
+.outcomes input { margin: 0; accent-color: currentColor }
+.outcomes label:has([value=Pass]:checked) { color: var(--positive); border-color: currentColor }
+.outcomes label:has([value=Fail]:checked), .record-test .negative { color: var(--negative); border-color: currentColor }
+.input-form button:disabled { cursor: not-allowed }

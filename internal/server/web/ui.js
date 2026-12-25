@@ -8,7 +8,8 @@ export const projectName = project => project === '_root' ? 'Root' : project
 export const statuses = ['testing', 'open', 'ready', 'backlog', 'done', 'closed']
 export const terminal = t => ['done', 'closed'].includes(t.status)
 export const routeID = id => id.split('/').map(encodeURIComponent).join('/')
-export const ticketLink = id => '#tickets/' + routeID(id)
+export const rowLink = (page, id) => '#' + page + (id ? '/' + routeID(id) : '')
+export const ticketLink = id => rowLink('tickets', id)
 export const count = n => `<span class="count">${n.toLocaleString()}</span>`
 export const priority = t => `<span class="priority p${Number(t.priority)}">P${Number(t.priority)}</span>`
 export const stamp = date => new Date(date).toLocaleString(undefined, {
