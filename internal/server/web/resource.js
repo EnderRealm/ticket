@@ -75,3 +75,26 @@ export function shuttleProblem(ws, capability) {
   if (!served(data,capability)) return empty('Unavailable on this host', unavailable(data,capability))
   return ''
 }
+
+export async function collect(rows, get) {
+  const results = []
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < rows.length) {
+      const i = cursor++
+      results[i] = await get(rows[i])
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(4,rows.length)}, worker))
+  return results.flat()
+}
+
+export function catalogProblem(ws, spec) {
+  const issue = shuttleProblem(ws,spec.capability)
+  if (issue) return issue
+  const catalog = ws.catalogs[spec.key]
+  if (!catalog || catalog.loading) return empty('Reading ' + spec.label.toLowerCase() + '…','Loading selected projects from Shuttle.')
+  if (catalog.error) return empty(spec.label + ' unavailable',catalog.error,
+    '<button class="secondary" data-action="retry">Retry</button>')
+  return ''
+}

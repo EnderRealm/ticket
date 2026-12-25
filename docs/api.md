@@ -209,6 +209,11 @@ host against discovery before forwarding a command. It preserves the
 `Idempotency-Key`, response status and replay indication. An accepted
 queue entry describes the queued work, without predicting its outcome.
 
+Hosts advertising the `books` capability supply `GET /api/shuttle/books`
+and `GET /api/shuttle/books/<namespace>/<epic>`. Weaver reads documents
+only for the selected epic namespaces, including `_root`, and compares each
+returned book revision with the catalog before showing the phases.
+
 ### `GET /api/status`
 
 The current revision, who is asking, and the machine's sync and journal loops.

@@ -12,6 +12,7 @@ export function rail(ws, page) {
     ['tickets', 'ticket', 'Tickets'],
     ['test', 'lab', 'Test', ws?.tickets.filter(t => t.status === 'testing').length],
     ['epics', 'epic', 'Epics'],
+    ['books', 'folio', 'Books'],
     ['runs', 'run', 'Runs', ws?.jobs.attention]
   ]
   const nav = tabs.map(([key, glyph, label, size]) =>

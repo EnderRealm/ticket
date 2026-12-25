@@ -34,3 +34,7 @@
 .reader-grid .ticket-reference { display: flex; flex-wrap: wrap; justify-content: flex-start }
 .ticket-reference .ticket-id { margin-right: auto; min-width: 0 }
 .ticket-reference .square { width: var(--size-compact) }
+
+#detail .book-phase ol { margin-top: var(--space-10) }
+.book-phase li { padding: var(--space-8) 0; border-top: var(--row-divider) }
+.book-phase .metadata { margin-top: var(--space-4) }

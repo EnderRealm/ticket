@@ -1,4 +1,5 @@
 import {boardSelector, kanban, moveIssue} from './board.js'
+import {books} from './books.js'
 import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
 import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
@@ -12,7 +13,7 @@ import {jobs} from './run-model.js'
 import {jobSummary, runs} from './runs.js'
 import {scratchControls, scratchList} from './scratch.js'
 import {settings} from './settings.js'
-import {scopeShuttle, Shuttle} from './shuttle.js'
+import {scopeShuttle, served, Shuttle} from './shuttle.js'
 import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, rowLink, stamp, ticketLink, title, toast} from './ui.js'
 import * as views from './views.js'
 
@@ -21,7 +22,7 @@ const content = $('#page')
 const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
 const phone = matchMedia('(max-width: 720px)')
-const resources = {runs}
+const resources = {runs, books}
 const detailPages = ['tickets', 'test', 'epics', ...Object.keys(resources)]
 const pages = ['inbox', 'projects', 'scratch', ...detailPages]
 const filters = {}
@@ -187,7 +188,30 @@ async function refresh(force = false) {
   }
 }
 
+const catalogs = new WeakMap()
+
+async function ensureCatalog(spec) {
+  const data = shuttle.data
+  if (!spec?.load || !['ready','partial'].includes(data.state) ||
+      !served(data,spec.capability) || ws.catalogs[spec.key]) return
+  const target = ws.catalogs
+  target[spec.key] = {loading:true, items:[]}
+  try {
+    const read = path => shuttle.read(path,undefined,data.host)
+    target[spec.key] = await spec.load(ws,read)
+  } catch (err) {
+    if (data !== shuttle.data) return
+    if (err.kind === 'unauthenticated') return resetConnection(err)
+    target[spec.key] = {error:err.message, items:[]}
+  }
+  if (data === shuttle.data && target === ws?.catalogs && page === spec.key) redrawProviders()
+}
+
 function attachProviders() {
+  const scope = JSON.stringify(ws.projects.slice().sort())
+  const existing = catalogs.get(shuttle.data)
+  if (existing?.scope !== scope) catalogs.set(shuttle.data, {scope})
+  ws.catalogs = catalogs.get(shuttle.data)
   ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
   ws.jobs = jobs(ws)
 }
@@ -293,6 +317,7 @@ function render() {
     return
   }
   ensureJobs()
+  ensureCatalog(resources[page])
   if (page === 'projects') {
     content.innerHTML = projects(ws)
     return
@@ -378,7 +403,8 @@ function results() {
       return
     }
   }
-  const tabs = inbox ? views.inboxTabs(rows,f) : page === 'runs' && !board ?
+  const issue = ws.catalogs[page]?.issue
+  const tabs = issue ? `<div class="warning">${escape(issue)}</div>` : inbox ? views.inboxTabs(rows,f) : page === 'runs' && !board ?
     `<div class="job-summary">${jobSummary(all)}<span>${all.filter(row => row.attention).length} need attention</span></div>` : ''
   if (board) {
     if (spec) {

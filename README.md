@@ -785,6 +785,12 @@ answers may queue work. A fresh retry requires confirming the retained
 worktree and head. Project cards link to matching history and identify
 incomplete cost coverage.
 
+**Books** requires the `books` capability in Shuttle discovery. Search by
+book or phase, review goals and exit criteria, and open a step in Tickets.
+Progress uses the selected members of the book's epic, including cross-project
+children. Missing documents and revision mismatches are labeled. The Folio
+artifact and document revision come from the epic when present.
+
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list
 or hide them. A ticket shows its criteria, history, parent, members, links and blocking

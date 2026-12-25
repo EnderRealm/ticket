@@ -43,7 +43,7 @@ export class Shuttle {
 
   get connected() { return Boolean(this.#token) }
 
-  async read(path, signal, host = this.data.host, operation) {
+  async read(path, signal = this.#controller?.signal, host = this.data.host, operation) {
     if (!this.connected) throw new Error('Enter a Shuttle token in Settings.')
     const headers = {'X-Weaver-Shuttle-Origin':this.data.origin, 'X-Weaver-Shuttle-Token':this.#token}
     if (host) headers['X-Weaver-Shuttle-Host'] = host

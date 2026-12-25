@@ -1,5 +1,5 @@
 import {icon} from './icons.js'
-import {badge, button, count, escape, idButton, priority, prose, recordTitle, stamp, terminal, title} from './ui.js'
+import {badge, button, count, escape, idButton, priority, prose, recordTitle, rowLink, stamp, terminal, title} from './ui.js'
 
 export function typeLabel(type) {
   return `<span class="ticket-type">${icon(type, 14)}${escape(title(type))}</span>`
@@ -111,7 +111,8 @@ export function detail(ws, t, record, mobile = false) {
   </div>`
   const links = related(ws, t)
   return controls + `<div class="reader-grid"><div>
-    ${info}${ws.jobs?.all.some(r => r.ticket === t.id) ?
+    ${info}${t.type === 'epic' && t.book_artifact ? `<a href="${rowLink('books',t.id)}">Open book ${icon('right',14)}</a>` : ''}
+    ${ws.jobs?.all.some(r => r.ticket === t.id) ?
       `<a href="#runs?ticket=${encodeURIComponent(t.id)}">Run history ${icon('right',14)}</a>` : ''}${epicProgress(ws, t)}<div class="manual-slot"></div>${grooming}
     ${section('Question', record.question)}
     ${section('Waiting on', record.waiting_on)}
