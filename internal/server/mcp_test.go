@@ -466,6 +466,128 @@ func mcpSend(t *testing.T, method, url, auth, sessionID, body string) (int, []by
 	return resp.StatusCode, out.Bytes()
 }
 
+// A delegate's sub-source is recorded as <caller>/<source> in the mutation
+// log, an action receipt and a mark's by, over /api and over /mcp sessions
+// with a project and without one, whoever it names; without a source the write
+// is the delegate's own.
+func TestDelegateSource(t *testing.T) {
+	root, ms := fixture(t)
+	srv := start(t, root, ms)
+	scoped := mustOpen(t, srv.url, delegateToken, "loom")
+	unscoped := mustOpen(t, srv.url, delegateToken, "")
+
+	for _, s := range []struct {
+		name string
+		call func(tool string, args map[string]any) map[string]any
+		bare bool
+	}{
+		{"api", func(tool string, args map[string]any) map[string]any {
+			return mustPost(t, srv.url, delegateToken, tool, args)
+		}, false},
+		{"mcp with a project", func(tool string, args map[string]any) map[string]any {
+			return mustCall(t, scoped, tool, args)
+		}, true},
+		{"mcp without a project", func(tool string, args map[string]any) map[string]any {
+			return mustCall(t, unscoped, tool, args)
+		}, false},
+	} {
+		const observer = "observer:loom/flaky"
+		id := s.call("ticket_create", map[string]any{"title": "Step for " + s.name, "project": "loom", "workflow_kind": "generic", "source": observer})["id"].(string)
+		_, bare := ticket.ParseNamespacedID(id)
+		if s.bare {
+			id = bare
+		}
+		s.call("ticket_add_note", map[string]any{"id": id, "text": "padded", "source": "  groomer:7 "})
+		s.call("ticket_add_note", map[string]any{"id": id, "text": "as the owner", "source": ownerName})
+		s.call("ticket_add_note", map[string]any{"id": id, "text": "as another client", "source": clientName})
+		s.call("ticket_add_note", map[string]any{"id": id, "text": "as itself"})
+		marked := s.call("ticket_apply_action", map[string]any{"id": id, "action_id": "mark-1", "note": "done by hand", "transition": "mark", "mark": "done", "source": observer})
+
+		want := delegateName + "/" + observer
+		if got := marked["receipt"].(map[string]any)["source"]; got != want {
+			t.Errorf("%s: receipt source %v, want %s", s.name, got, want)
+		}
+		last, _ := s.call("ticket_show", map[string]any{"id": id})["last_mark"].(map[string]any)
+		if last["by"] != want {
+			t.Errorf("%s: last_mark by %v, want %s", s.name, last["by"], want)
+		}
+		sources := mutationSources(t, root, "loom", bare)
+		if got := sources[ticket.MutationCreate]; !reflect.DeepEqual(got, []string{want}) {
+			t.Errorf("%s: create attributed to %v, want %s", s.name, got, want)
+		}
+		if got, want := sources[ticket.MutationAddNote], []string{delegateName + "/groomer:7", delegateName + "/" + ownerName, delegateName + "/" + clientName, delegateName}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: notes attributed to %v, want %v", s.name, got, want)
+		}
+		for op, got := range sources {
+			if slices.Contains(got, ownerName) || slices.Contains(got, clientName) {
+				t.Errorf("%s: %s attributed to %v, one of them another caller", s.name, op, got)
+			}
+		}
+	}
+}
+
+// A source from a caller that is not a delegate, and a delegate's blank or
+// non-string one, are refused alike over /api, /mcp and the verification
+// report, and write nothing; a delegate's report is recorded under its
+// sub-source.
+func TestSourceRefusals(t *testing.T) {
+	root, ms := fixture(t)
+	srv := start(t, root, ms)
+	created := mustPost(t, srv.url, ownerToken, "ticket_create", map[string]any{"title": "Reported", "project": "loom", "acceptance": "- the docs read well"})
+	id := created["id"].(string)
+	_, bare := ticket.ParseNamespacedID(id)
+	report := map[string]any{
+		"id": id, "dir": "/Users/dev/worktrees/reported",
+		"acceptance_id": mustPost(t, srv.url, ownerToken, "ticket_criteria", map[string]any{"id": id})["acceptance_id"],
+		"results":       []map[string]any{{"criterion": "the docs read well", "status": "unverified"}},
+	}
+	rev := revision(t, srv)
+
+	for _, c := range []struct {
+		token   string
+		sources []any
+	}{
+		{ownerToken, []any{"observer", ownerName, "", nil}},
+		{clientToken, []any{"observer", clientName, ownerName, delegateName + "/observer", "", nil}},
+		{delegateToken, []any{"", " \t", nil, 7, true, []string{"observer"}, map[string]any{"name": "observer"}}},
+	} {
+		scoped, unscoped := mustOpen(t, srv.url, c.token, "loom"), mustOpen(t, srv.url, c.token, "")
+		for _, source := range c.sources {
+			what := fmt.Sprintf("source %#v with %s", source, c.token)
+			args := map[string]any{"id": id, "text": "forged", "source": source}
+			status, body := apiPost(t, srv.url, c.token, "ticket_add_note", args)
+			e := wantError(t, what, status, body, http.StatusBadRequest, kindBadRequest)
+			for _, s := range []*mcp.ClientSession{scoped, unscoped} {
+				if refusal := refusedMCP(t, s, "ticket_add_note", args); refusal != e["error"] {
+					t.Errorf("%s: /mcp refused with %q, /api with %q", what, refusal, e["error"])
+				}
+			}
+			report["source"] = source
+			status, body = apiPost(t, srv.url, c.token, "verification_reports", report)
+			if got := wantError(t, what+" on a report", status, body, http.StatusBadRequest, kindBadRequest); got["error"] != e["error"] {
+				t.Errorf("%s: a report refused with %q, a call with %q", what, got["error"], e["error"])
+			}
+		}
+	}
+	if got := revision(t, srv); got != rev {
+		t.Errorf("a refused source moved the revision from %s to %s", rev, got)
+	}
+
+	report["source"] = "verifier:3"
+	mustPost(t, srv.url, delegateToken, "verification_reports", report)
+	delete(report, "source")
+	mustPost(t, srv.url, delegateToken, "verification_reports", report)
+	var got []string
+	for op, sources := range mutationSources(t, root, "loom", bare) {
+		if op != ticket.MutationCreate {
+			got = append(got, sources...)
+		}
+	}
+	if want := []string{delegateName + "/verifier:3", delegateName}; !reflect.DeepEqual(got, want) {
+		t.Errorf("reports attributed to %v, want %v", got, want)
+	}
+}
+
 // Only the owner and configured clients open a working session. A peer with
 // network access and no valid token opens nothing and cannot ride an open
 // session's ID; another configured caller cannot either. What /api refuses

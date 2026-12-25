@@ -92,10 +92,11 @@ func (a *api) mcpSession(r *http.Request) *mcp.Server {
 	return s.Server
 }
 
-// scopeCalls refuses the arguments /api refuses, and qualifies a bare ticket
-// ID with the session's project, so a bare ID names a ticket there as it does
-// in the CLI run from that project. A qualified ID is left as it is, and a
-// session with no project leaves bare IDs to resolve across every project.
+// scopeCalls admits arguments as /api does, a delegate's source rewritten to
+// the sub-source it is recorded as, and qualifies a bare ticket ID with the
+// session's project, so a bare ID names a ticket there as it does in the CLI
+// run from that project. A qualified ID is left as it is, and a session with
+// no project leaves bare IDs to resolve across every project.
 func scopeCalls(caller Caller, ns string) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -108,21 +109,21 @@ func scopeCalls(caller Caller, ns string) mcp.Middleware {
 				// The tool refuses arguments that do not decode.
 				return next(ctx, method, req)
 			}
-			if why := refusedArg(caller.Name, args); why != "" {
+			if why := admitArgs(caller, args); why != "" {
 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: why}}, IsError: true}, nil
 			}
-			if ns == "" {
-				return next(ctx, method, req)
-			}
-			changed := false
-			for _, k := range idArgs {
-				var id string
-				if json.Unmarshal(args[k], &id) != nil || id == "" {
-					continue
-				}
-				if p, _ := ticket.ParseNamespacedID(id); p == "" {
-					args[k], _ = json.Marshal(ticket.FormatNamespacedID(ns, id))
-					changed = true
+			// An admitted source is always a rewritten one.
+			_, changed := args["source"]
+			if ns != "" {
+				for _, k := range idArgs {
+					var id string
+					if json.Unmarshal(args[k], &id) != nil || id == "" {
+						continue
+					}
+					if p, _ := ticket.ParseNamespacedID(id); p == "" {
+						args[k], _ = json.Marshal(ticket.FormatNamespacedID(ns, id))
+						changed = true
+					}
 				}
 			}
 			if changed {

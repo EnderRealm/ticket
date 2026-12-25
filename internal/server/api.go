@@ -206,7 +206,8 @@ func (a *api) close() {
 
 // session is the caller's MCP client session, opened on first use. Its
 // client name is the caller's, which is the source every tool attributes a
-// write to when no source argument is passed — and /api refuses one.
+// write to when no source argument is passed. Only a delegate may pass one,
+// which admitArgs prefixes with the caller's name.
 func (a *api) session(name string) (*mcp.ClientSession, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -240,12 +241,17 @@ func (a *api) routes(mux *http.ServeMux) {
 	})
 }
 
-// refusedArg is why a call through /api or /mcp may not carry one of args, or
-// "": `source` is refused, since the caller is the source, and so is `repo`,
-// which names a checkout on the server host.
-func refusedArg(caller string, args map[string]json.RawMessage) string {
-	if _, ok := args["source"]; ok {
-		return fmt.Sprintf("source is the authenticated caller (%s); drop the source argument", caller)
+// admitArgs is why a call through /api or /mcp may not carry one of args, or
+// "": `source` is refused, since the caller is the source, unless the caller is
+// a delegate, whose `source` is rewritten in args to the sub-source it is
+// recorded as; `repo` is refused, since it names a checkout on the server host.
+func admitArgs(caller Caller, args map[string]json.RawMessage) string {
+	if raw, ok := args["source"]; ok {
+		source, refusal := caller.source(raw)
+		if refusal != "" {
+			return refusal
+		}
+		args["source"], _ = json.Marshal(source)
 	}
 	if _, ok := args["repo"]; ok {
 		return "repo names a checkout on the server host; name the destination with project"
@@ -254,7 +260,7 @@ func refusedArg(caller string, args map[string]json.RawMessage) string {
 }
 
 // call dispatches POST /api/<tool> to the MCP tool of that name, the body
-// being its arguments, less what refusedArg refuses.
+// being its arguments, as admitArgs admits them.
 func (a *api) call(w http.ResponseWriter, r *http.Request) {
 	caller, _ := CallerFrom(r.Context())
 	name := r.PathValue("tool")
@@ -281,7 +287,7 @@ func (a *api) call(w http.ResponseWriter, r *http.Request) {
 			args = map[string]json.RawMessage{}
 		}
 	}
-	if why := refusedArg(caller.Name, args); why != "" {
+	if why := admitArgs(caller, args); why != "" {
 		writeError(w, http.StatusBadRequest, kindBadRequest, why)
 		return
 	}
@@ -543,14 +549,28 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 // ticket_criteria's order, in the `criterion` query parameter and carries that
 // one result; it is recorded alone, as tk verify records it locally, under the
 // whole contract's acceptance_id.
+//
+// A delegate may add its sub-source as `source`, under the rule admitArgs
+// applies to a tool call.
 func (a *api) verificationReport(w http.ResponseWriter, r *http.Request) {
 	caller, _ := CallerFrom(r.Context())
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	var req ticket.VerifyReport
+	var req struct {
+		ticket.VerifyReport
+		Source json.RawMessage `json:"source"`
+	}
 	if err := dec.Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, kindBadRequest, fmt.Sprintf("verification report: %v", err))
 		return
+	}
+	source := caller.Name
+	if req.Source != nil {
+		var refusal string
+		if source, refusal = caller.source(req.Source); refusal != "" {
+			writeError(w, http.StatusBadRequest, kindBadRequest, refusal)
+			return
+		}
 	}
 	if req.ID == "" || req.AcceptanceID == "" || req.Dir == "" {
 		writeError(w, http.StatusBadRequest, kindBadRequest, "id, acceptance_id and dir are required")
@@ -629,7 +649,7 @@ func (a *api) verificationReport(w http.ResponseWriter, r *http.Request) {
 	}
 	prov := ticket.VerifyProvenance{Dir: req.Dir, Implementation: req.Implementation, AcceptanceID: req.AcceptanceID, Candidate: req.Candidate}
 	record := ticket.FormatVerifyRecord(results, prov, time.Now())
-	err = ticket.RecordVerify(ticket.WithSource(store, caller.Name), t.ID, record, req.AcceptanceID)
+	err = ticket.RecordVerify(ticket.WithSource(store, source), t.ID, record, req.AcceptanceID)
 	a.hub.wake()
 	var changed *ticket.CriteriaChangedError
 	switch {

@@ -1337,6 +1337,51 @@ func TestLoadClientsRefusesAnUnsafeOrAmbiguousFile(t *testing.T) {
 	}
 }
 
+// A delegate field that is not true or false, a delegate owner, and a client
+// whose name a delegate's sub-source could spell each fail the load, naming
+// the client; a well-formed one marks its client alone.
+func TestLoadClientsDelegate(t *testing.T) {
+	load := func(ownerExtra, delegate, other string) (*Clients, error) {
+		path := filepath.Join(t.TempDir(), "clients.yaml")
+		data := fmt.Sprintf("clients:\n  - name: %s\n    token_sha256: %s\n  - name: steve\n    owner: true\n    token_sha256: %s\n%s  - name: shuttle\n    token_sha256: %s\n%s",
+			other, tokenHash("other"), tokenHash("owner"), ownerExtra, tokenHash("shuttle"), delegate)
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return LoadClients(path)
+	}
+	for _, v := range []string{"", " ~", " yes", " on", " 1", ` "true"`, " maybe", " [true]", " {a: true}"} {
+		if _, err := load("", "    delegate:"+v+"\n", "weft"); err == nil || !strings.Contains(err.Error(), "shuttle's delegate") {
+			t.Errorf("delegate:%s: %v, want a refusal naming shuttle", v, err)
+		}
+	}
+	if _, err := load("    delegate: true\n", "", "weft"); err == nil || !strings.Contains(err.Error(), "steve") {
+		t.Errorf("a delegate owner: %v, want a refusal naming steve", err)
+	}
+	if _, err := load("", "    delegate: true\n", "shuttle/observer"); err == nil || !strings.Contains(err.Error(), `"shuttle/observer"`) {
+		t.Errorf("a client under the delegate's prefix: %v, want a refusal naming it", err)
+	}
+	for _, c := range []struct {
+		delegate, other string
+		want            bool
+	}{
+		{"    delegate: true\n", "shuttle-observer", true},
+		{"    delegate: false\n", "shuttle/observer", false},
+		{"", "shuttle/observer", false},
+	} {
+		clients, err := load("    delegate: false\n", c.delegate, c.other)
+		if err != nil {
+			t.Errorf("delegate %q beside %s: %v", c.delegate, c.other, err)
+			continue
+		}
+		for _, caller := range clients.byHash {
+			if want := c.want && caller.Name == "shuttle"; caller.Delegate != want {
+				t.Errorf("delegate %q: %s loaded as delegate=%t, want %t", c.delegate, caller.Name, caller.Delegate, want)
+			}
+		}
+	}
+}
+
 func TestServeRefusesTKSource(t *testing.T) {
 	root, ms := fixture(t)
 	t.Setenv(ticket.SourceEnv, "someone")

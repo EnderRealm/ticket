@@ -92,12 +92,15 @@ func mk(id string, typ ticket.TicketType, status ticket.Status, parent string, d
 	}
 }
 
-// The callers every test start admits: the owner, and one configured client.
+// The callers every test start admits: the owner, one configured client, and
+// one delegate.
 const (
-	ownerName   = "steve"
-	ownerToken  = "owner-token-5d1c0b7e"
-	clientName  = "weft"
-	clientToken = "client-token-a83f22d4"
+	ownerName     = "steve"
+	ownerToken    = "owner-token-5d1c0b7e"
+	clientName    = "weft"
+	clientToken   = "client-token-a83f22d4"
+	delegateName  = "shuttle"
+	delegateToken = "delegate-token-7be0915c"
 )
 
 func tokenHash(token string) string {
@@ -110,8 +113,8 @@ func tokenHash(token string) string {
 func testClients(t *testing.T) *Clients {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "clients.yaml")
-	data := fmt.Sprintf("clients:\n  - name: %s\n    owner: true\n    token_sha256: %s\n  - name: %s\n    token_sha256: %s\n",
-		ownerName, tokenHash(ownerToken), clientName, tokenHash(clientToken))
+	data := fmt.Sprintf("clients:\n  - name: %s\n    owner: true\n    token_sha256: %s\n  - name: %s\n    token_sha256: %s\n  - name: %s\n    delegate: true\n    token_sha256: %s\n",
+		ownerName, tokenHash(ownerToken), clientName, tokenHash(clientToken), delegateName, tokenHash(delegateToken))
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}

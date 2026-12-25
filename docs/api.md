@@ -17,9 +17,9 @@ answered `401` with `WWW-Authenticate: Bearer realm="tk"` and the error body bel
 anything is read or written.
 
 The authenticated caller's name is the `source` of every write it makes: the mutation log,
-an action receipt, a test's or mark's `by`, a verdict row. A `source` argument in a body is
-refused with `400`. `tk server` refuses to start with `TK_SOURCE` set, since the store would
-attribute every write to it instead.
+an action receipt, a test's or mark's `by`, a verdict row. A `source` argument is refused with
+`400`, unless the caller is a [delegate](#delegates). `tk server` refuses to start with
+`TK_SOURCE` set, since the store would attribute every write to it instead.
 
 `GET /healthz` needs no token and carries no ticket data (`ok`).
 
@@ -34,15 +34,42 @@ clients:
     token_sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
   - name: weft
     token_sha256: 60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752
+  - name: shuttle
+    delegate: true
+    token_sha256: 48f42260a8448caa7a9ca1af2630a086da42c48fb009755da7e8bac819490836
 ```
 
 Hash a token for it with `printf %s "$TOKEN" | shasum -a 256`. Keep a token out of every
 process's arguments, where other local users can read it: `printf` is a shell builtin, and
 curl reads the header from stdin with `-H @-`, as in the example below. The start is refused when the
 file is missing, has any group or other permission bit, has no owner or more than one, has an
-entry with no name, repeats a name, or holds a hash that is not 64 hex characters or that two
-clients share. The file is read at start; restart the server after editing it. The log names
+entry with no name, repeats a name, holds a hash that is not 64 hex characters or that two
+clients share, or has a `delegate` the rules below refuse. The file is read at start; restart the server after editing it. The log names
 the caller of each request and never a token.
+
+### Delegates
+
+A client that writes on behalf of many actors is marked `delegate: true` (`false` when absent).
+It may name the actor as `source` on any write, over `/api`, `/mcp` and
+`/api/verification_reports` alike, and the write is recorded as `<caller>/<source>` everywhere
+the caller's name would be, with the whitespace around `source` trimmed:
+
+```
+POST /api/ticket_add_note   (as shuttle)
+
+{"id": "loom/l-0004", "text": "seen again", "source": "observer:loom/flaky-tests"}
+```
+
+is attributed to `shuttle/observer:loom/flaky-tests`. Without a `source` the write is
+`shuttle`'s. The authenticated caller is always the prefix, so a `source` of `steve` is recorded
+as `shuttle/steve`, never as the owner's write.
+
+- A `source` from a caller that is not a delegate, the owner included, is `400 bad_request`.
+- A delegate's `source` that is blank or not a string is `400 bad_request`. On `/mcp` each of
+  these is a tool error with the same message.
+- The start is refused when `delegate` is anything but `true` or `false` (an empty value, `yes`
+  and a quoted `"true"` included), when the owner is marked `delegate: true`, and when another
+  client's name begins with `<delegate>/`, since a sub-source could spell it.
 
 ## Errors
 
@@ -54,7 +81,7 @@ Every refusal is JSON with an HTTP status:
 
 | Status | `kind` | Meaning |
 |---|---|---|
-| 400 | `bad_request` | The body is not a JSON object, an argument is unknown or mistyped, or `source` or `repo` was passed |
+| 400 | `bad_request` | The body is not a JSON object, an argument is unknown or mistyped, `repo` was passed, or `source` was passed by a caller that is not a delegate, or blank or not a string by one that is |
 | 401 | `unauthenticated` | No bearer token naming a configured client |
 | 404 | `not_found` | A ticket the call names does not exist |
 | 404 | `unknown_operation` | No such operation |
@@ -322,8 +349,9 @@ in, `candidate` (optional) the caller's name for what was under test, `implement
 `fail`, `refused`, `unverified` or `waiting`, and `exit_code` and `output` are recorded. The
 criterion text is the ticket's own. `summary`, `ok`, `context`, `record_error` and a result's
 `output_file` and `argv` are accepted and not recorded: the summary is derived again, and the
-rest describe the caller's machine. `id`, `acceptance_id` and `dir` are required; any other
-field is `400`.
+rest describe the caller's machine. A [delegate](#delegates) may add `source`, and the write is
+attributed to `<caller>/<source>`; from any other caller it is `400`. `id`, `acceptance_id` and
+`dir` are required; any other field is `400`.
 
 A run of one criterion — `tk verify --criterion <n>` — adds `criterion=<n>` to the query,
 1-based in `ticket_criteria`'s order, and carries that criterion's one result. `acceptance_id`
@@ -371,8 +399,8 @@ bearer token, as on `/api`, and one without a token naming a configured client i
 `401` before MCP sees it. A session answers only the caller that opened it: another configured
 caller presenting its `Mcp-Session-Id` is answered `403`, and an unknown or closed ID `404`
 (plain-text bodies from the MCP layer). Writes are attributed to the caller, whatever the client
-calls itself in `initialize`. `source` and `repo` are refused as on `/api`, as a tool error with
-the same message.
+calls itself in `initialize`, and a [delegate](#delegates)'s `source` to `<caller>/<source>`.
+`repo`, and a `source` `/api` would refuse, are refused as a tool error with the same message.
 
 **Project.** A client supplies its project as the `project` query parameter of the URL it opens
 the session with, `https://tk.enderrealm.com/mcp?project=warp`. That is the session's default

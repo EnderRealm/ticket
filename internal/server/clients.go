@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -15,10 +16,26 @@ import (
 )
 
 // Caller is an authenticated client of the service. Name is what its writes
-// are attributed to; Owner marks the store's owner.
+// are attributed to; Owner marks the store's owner. A Delegate may name a
+// sub-source on a write, which is then attributed to <Name>/<sub-source>.
 type Caller struct {
-	Name  string
-	Owner bool
+	Name     string
+	Owner    bool
+	Delegate bool
+}
+
+// source is what a write by c carrying raw as its source argument is
+// attributed to, or why the argument is refused. The caller's name is always
+// the prefix, so a delegate's write never reads as another caller's.
+func (c Caller) source(raw json.RawMessage) (source, refusal string) {
+	if !c.Delegate {
+		return "", fmt.Sprintf("source is the authenticated caller (%s); drop the source argument", c.Name)
+	}
+	var sub string
+	if json.Unmarshal(raw, &sub) != nil || strings.TrimSpace(sub) == "" {
+		return "", fmt.Sprintf("source must be a non-blank string, recorded as %s/<source>", c.Name)
+	}
+	return c.Name + "/" + strings.TrimSpace(sub), ""
 }
 
 // Clients is the set of callers the service admits, each known by the sha256
@@ -31,12 +48,14 @@ type Clients struct {
 }
 
 // clientsFile is the clients file as written: one entry per caller, exactly one
-// of them the owner, each token stored as its sha256 in hex.
+// of them the owner, each token stored as its sha256 in hex. Delegate is held
+// as its node because a bool field takes a null as false and "yes" as true.
 type clientsFile struct {
 	Clients []struct {
-		Name        string `yaml:"name"`
-		Owner       bool   `yaml:"owner"`
-		TokenSHA256 string `yaml:"token_sha256"`
+		Name        string    `yaml:"name"`
+		Owner       bool      `yaml:"owner"`
+		Delegate    yaml.Node `yaml:"delegate"`
+		TokenSHA256 string    `yaml:"token_sha256"`
 	} `yaml:"clients"`
 }
 
@@ -44,7 +63,9 @@ type clientsFile struct {
 // could read or write (any group or other permission bit), one with no owner
 // or more than one, a missing or repeated name, and a hash that is not 64 hex
 // characters or that two callers share — a shared hash would make the caller
-// a token names ambiguous.
+// a token names ambiguous. It also refuses a delegate field that is not true or
+// false, a delegate owner, and a client named under a delegate's
+// "<delegate>/", whose name a sub-source could spell.
 func LoadClients(path string) (*Clients, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -85,7 +106,26 @@ func LoadClients(path string) (*Clients, error) {
 		if e.Owner {
 			owners++
 		}
-		c.byHash[sum] = Caller{Name: name, Owner: e.Owner}
+		delegate := false
+		if !e.Delegate.IsZero() {
+			if e.Delegate.ShortTag() != "!!bool" || e.Delegate.Decode(&delegate) != nil {
+				return nil, fmt.Errorf("clients file %s: %s's delegate is not true or false", path, name)
+			}
+		}
+		if delegate && e.Owner {
+			return nil, fmt.Errorf("clients file %s: %s is marked both owner and delegate; the owner cannot be a delegate", path, name)
+		}
+		c.byHash[sum] = Caller{Name: name, Owner: e.Owner, Delegate: delegate}
+	}
+	for _, d := range c.byHash {
+		if !d.Delegate {
+			continue
+		}
+		for name := range names {
+			if strings.HasPrefix(name, d.Name+"/") {
+				return nil, fmt.Errorf("clients file %s: client %q is named under delegate %q, whose sub-source writes could read as its own", path, name, d.Name)
+			}
+		}
 	}
 	if owners != 1 {
 		return nil, fmt.Errorf("clients file %s: %d clients are marked owner, want exactly one", path, owners)

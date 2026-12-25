@@ -25,7 +25,9 @@ var serverCmd = &cobra.Command{
 		"its bearer token, exactly one marked owner. The file must be mode 0600, and a\n" +
 		"missing or malformed one fails the start. Every /api and /mcp request, the\n" +
 		"event stream included, needs Authorization: Bearer <token>; the caller's name\n" +
-		"is the source of its writes, so TK_SOURCE in the environment fails the start.\n\n" +
+		"is the source of its writes, so TK_SOURCE in the environment fails the start.\n" +
+		"A client marked delegate: true may pass a source on a write, recorded as\n" +
+		"<name>/<source>; any other caller's source is refused.\n\n" +
 		"Endpoints: GET /healthz (no auth, no ticket data); GET /api/status,\n" +
 		"/api/graph, /api/audit and /api/events (Server-Sent Events, one event per\n" +
 		"revision); POST /api/<tool> with an MCP tool's arguments as the JSON body,\n" +
@@ -37,7 +39,7 @@ var serverCmd = &cobra.Command{
 		"URL that opens it (/mcp?project=warp), a project the store holds or _root;\n" +
 		"without one it has none, whatever directory the server runs in. A bare ticket\n" +
 		"ID names a ticket in that project. A session answers only the caller that\n" +
-		"opened it, source and repo are refused as on /api, and ticket_verify and its\n" +
+		"opened it, source and repo are held to /api's rules, and ticket_verify and its\n" +
 		"status and cancel are not offered: tk serve in hosted mode runs them where the\n" +
 		"code is. docs/api.md has the contract.\n\n" +
 		"Store resolution is serve's, TK_STORE_ROOT included. For as long as it runs,\n" +
