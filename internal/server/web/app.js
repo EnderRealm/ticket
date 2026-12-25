@@ -1,3 +1,4 @@
+import {boardSelector, kanban} from './board.js'
 import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
 import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
@@ -24,6 +25,7 @@ let selectedID = '', listTop = 0, detailTop = 0
 let connectionID
 let dock = readLocal('details', 'right')
 let lastData
+let board = false, moving = false
 
 $('#toggle').innerHTML = icon('rail', 18)
 $('#search').innerHTML = icon('search') + '<span>Search workspace</span><kbd>/</kbd>'
@@ -45,6 +47,8 @@ function viewState() {
   const panel = $('#detail')
   if (panel) detailTop = panel.scrollTop
   return {connectionID, page, filters: filters[page], selectedID, start, end,
+    board, boardLeft: $('.board')?.scrollLeft,
+    lanes: Array.from(document.querySelectorAll('.lane-cards'), lane => lane.scrollTop),
     listTop, detailTop, projectsTop: $('#projects')?.scrollTop}
 }
 
@@ -54,6 +58,10 @@ function rememberView() {
 
 function restoreScroll(view) {
   if (!view) return
+  if ($('.board') && view.board) {
+    $('.board').scrollLeft = view.boardLeft || 0
+    document.querySelectorAll('.lane-cards').forEach((lane,i) => { lane.scrollTop = view.lanes[i] || 0 })
+  }
   if ($('#projects')) $('#projects').scrollTop = view.projectsTop || 0
   if ($('.list')) $('.list').scrollTop = view.listTop
   if ($('#detail') && selectedID === view.selectedID) {
@@ -74,6 +82,7 @@ function route(view = history.state) {
     focusID = parts.join('/')
   }
   if (!ws || view?.connectionID !== connectionID || view?.page !== page) view = null
+  board = page === 'tickets' && !focusID && (view?.board ?? (new URLSearchParams(search).get('view') === 'kanban'))
   if (view?.filters) filters[page] = view.filters
   else if (detailPages.includes(page) && page !== 'tickets' && search) {
     filters[page] = {...initialFilters(page), project: new URLSearchParams(search).get('project') || ''}
@@ -125,8 +134,9 @@ function header() {
   ].join('')
 }
 
-async function refresh() {
-  if (!connected() || loading) return
+async function refresh(force = false) {
+  if (!connected() || (loading && !force)) return
+  refreshing?.abort()
   const current = refreshing = new AbortController()
   loading = true
   error = null
@@ -205,11 +215,12 @@ function render() {
     content.innerHTML = outsideSelection(f.project)
     return
   }
-  const layout = !detailPages.includes(page) ? '' : `<div class="segments" role="group" aria-label="Details layout">
+  const mode = page === 'tickets' ? boardSelector(board) : ''
+  const layout = board || !detailPages.includes(page) ? '' : `<div class="segments" role="group" aria-label="Details layout">
     ${[['right', 'panelRight', 'Details on right'], ['bottom', 'bottom', 'Details below'], ['hidden', 'none', 'Hide details']]
       .map(([key, glyph, label]) => `<button data-action="dock" data-value="${key}" aria-pressed="${dock === key}"
        aria-label="${label}" title="${label}">${icon(glyph)}</button>`).join('')}</div>`
-  content.innerHTML = `<div class="page-title"><h1>${title(page)} <span id="total"></span></h1>${layout}</div>
+  content.innerHTML = `<div class="page-title"><h1>${title(page)} <span id="total"></span></h1><div class="page-controls">${mode}${layout}</div></div>
     ${views.toolbar(ws, page, f)}<div id="results"></div>`
   results()
 }
@@ -240,6 +251,11 @@ function results() {
     }
   }
   const tabs = inbox ? views.inboxTabs(rows, f) : ''
+  if (board) {
+    if (!all.some(t => t.id === selectedID)) selectedID = all[0]?.id || ''
+    kanban(dest, ws, all, selectedID, moveTicket)
+    return
+  }
   if (!all.length) {
     dest.innerHTML = tabs + views.noMatches(ws, page)
     return
@@ -342,6 +358,28 @@ function reviewDecision(value) {
   toast(item.status === 'backlog' ? 'Kept in backlog' : 'Revision acknowledged', toggle)
 }
 
+async function moveTicket(ticket, status) {
+  if (moving || loading) return toast('Wait for the current update to finish.')
+  const connection = connectionID
+  moving = true
+  try {
+    await request('ticket_edit', {id: ticket.id, precondition: ticket.revision, status})
+    if (connection !== connectionID) return
+    await refresh(true)
+    if (connection === connectionID) toast(error ? 'Moved. Refresh to see current positions.' : 'Moved to ' + title(status))
+  } catch (err) {
+    if (connection !== connectionID) return
+    if (err.kind === 'unauthenticated') return resetConnection(err)
+    await refresh(true)
+    if (connection === connectionID) {
+      toast(err.kind === 'precondition_conflict' && !error ?
+        'Another edit changed this ticket. The board now shows its current status.' : err.message)
+    }
+  } finally {
+    moving = false
+  }
+}
+
 async function markReady(id, control) {
   const t = ws.records.get(id)
   if (!t?.revision || t.status !== 'backlog') return
@@ -384,7 +422,7 @@ function changeFilter(key, value) {
       selectedID = focusID = ''
       listTop = detailTop = 0
     }
-    history.replaceState(null, '', rowLink(page, focusID))
+    history.replaceState(null, '', board ? '#tickets?view=kanban' : rowLink(page, focusID))
   }
   if (key === 'query') {
     results()
@@ -398,6 +436,15 @@ function changeFilter(key, value) {
 function toggleFilters() {
   const open = $('.toolbar').classList.toggle('open')
   $('.filter-toggle').setAttribute('aria-expanded', open)
+}
+
+function switchView(value) {
+  board = value === 'board'
+  focusID = ''
+  history.replaceState(null, '', board ? '#tickets?view=kanban' : rowLink(page))
+  render()
+  if (board) $('.board-card[aria-current]')?.scrollIntoView({block: 'nearest', inline: 'nearest'})
+  rememberView()
 }
 
 function layout(value) {
@@ -520,6 +567,7 @@ function handle(action, value, control) {
       restoreScroll(view)
       break
     }
+    case 'view': switchView(value); break
     case 'dock': layout(value); break
     case 'dismiss': closeReader(); break
   }
@@ -581,7 +629,7 @@ $('#toggle').onclick = () => updateRail($('#toggle').getAttribute('aria-expanded
 $('#shade').onclick = () => updateRail(false)
 $('#new-ticket').onclick = () => editTicket(ws, null, filters[page]?.project || ws.projects[0], savedTicket)
 $('#settings').onclick = () => settings(resetConnection)
-$('#refresh').onclick = refresh
+$('#refresh').onclick = () => refresh()
 $('#search').onclick = search
 dialog.oncancel = event => { if (dialog.dataset.saving) event.preventDefault() }
 dialog.onclick = event => {

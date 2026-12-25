@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Add a six-column Kanban view in Weaver Tickets with guarded drag and keyboard moves.
 - Weaver's Test page lists manual checks and evidence. Test and Inbox share guarded pass, fail and retest decisions with retry support.
 - Weaver can create and edit tickets, review conflicting changes and groom backlog items. `ticket_create` and `ticket_edit` accept a complete dependency list. An edit can clear fields explicitly in the same guarded write.
 - Weaver's ticket explorer supports keyboard navigation, linked history and relationships, and a separate ID column on wide screens. Opening related tickets preserves the previous list and scroll position for Back. The dashboard now includes revisions for finished tickets too.

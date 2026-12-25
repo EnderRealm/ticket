@@ -750,6 +750,12 @@ Pass or Fail for each step. A pass needs every step checked, and a failure needs
 a note and at least one failed step. If delivery is uncertain, Retry reuses the
 same action ID. Open the ticket to undo a result while the status and commit agree.
 
+Use **List** or **Kanban** inside Tickets to keep the same selection, project,
+search, filters and ordering. Drag a card between columns or use its menu to
+move it with the keyboard or a touch screen. Open a title to see details and
+use Back to return. Epic status follows membership. Use Test to record a pass
+or failure. A concurrent change reloads the current columns and explains the refusal.
+
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list
 or hide them. A ticket shows its criteria, history, parent, members, links and blocking

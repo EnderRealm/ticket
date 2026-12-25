@@ -1,0 +1,45 @@
+.page-controls, .lane h3, .board-ref, .board-meta, .move-status {
+  display: flex; align-items: center; gap: var(--space-8); min-width: 0;
+}
+.view-mode button { padding-inline: var(--space-10); font-size: var(--data-size); font-weight: var(--weight-medium) }
+.board {
+  flex: 1; display: grid; gap: var(--space-10); grid-template-columns: repeat(var(--columns), minmax(180px, 1fr));
+  overflow-x: auto; min-height: 0; grid-template-rows: minmax(0, 1fr);
+}
+.lane { display: flex; flex-direction: column; background: var(--surface-muted); border-radius: var(--radius-panel) }
+.lane.over { box-shadow: inset 0 0 0 2px var(--action); background: var(--surface-selected) }
+.lane h3 { padding: var(--space-10); justify-content: space-between }
+.lane-cards {
+  position: relative; flex: 1; display: grid; align-content: start; gap: var(--space-8);
+  padding: var(--space-8); grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content;
+  overscroll-behavior-x: auto;
+}
+.lane-cards p { font-size: var(--type-meta); text-align: center; padding: var(--space-10) }
+.board-card {
+  padding: var(--space-10); display: grid; gap: var(--space-8); grid-template-columns: minmax(0, 1fr);
+}
+.board-card[draggable=true] { cursor: grab }
+.board-card[aria-current] { border-color: var(--action); background: var(--surface-selected) }
+.board-card.dragging { opacity: .55 }
+.board-card .record-title { color: var(--ink); font-size: var(--row-title-size); line-height: var(--leading-body) }
+.board-ref .mark { width: var(--size-mark-md); height: var(--size-mark-md) }
+.board-ref .ticket-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.board-meta { color: var(--ink-muted); flex-wrap: wrap }
+.board-meta small { flex: 1; text-align: right }
+.move-status {
+  position: relative; margin-left: auto; border-radius: var(--control-radius); justify-content: center;
+  height: var(--size-compact); width: var(--control-height);
+}
+.move-status:hover { background: var(--surface-hover); color: var(--action) }
+.move-status:focus-within { outline: var(--focus-ring); outline-offset: var(--focus-offset) }
+.move-status select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer }
+@media (max-width: 720px) {
+  .page-title .view-mode { display: inline-flex }
+  .board { grid-template-columns: repeat(var(--columns), minmax(min(75vw, 280px), 1fr)) }
+}
+@media (max-width: 430px) {
+  .view-mode span { display: none }
+}
+@media (max-height: 550px) {
+  .board { flex-basis: 280px }
+}

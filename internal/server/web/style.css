@@ -239,9 +239,10 @@ fieldset button { flex: 1 }
 .actions button:not(.primary) { min-height: var(--control-height); padding-inline: var(--space-8) }
 #disconnect { margin-right: auto; color: var(--negative) }
 .search-results { max-height: 55dvh; overflow: auto; margin-top: var(--space-10) }
+#toast:not(:has(button)) { pointer-events: none }
 #toast { position: fixed; bottom: var(--space-24); left: 50%; transform: translateX(-50%); z-index: var(--layer-toast);
   background: var(--inverse); color: var(--surface); padding: var(--space-10) var(--space-16); border-radius: var(--radius-control);
-  box-shadow: var(--shadow-toast); max-width: 92vw; overflow-wrap: anywhere }
+  box-shadow: var(--shadow-toast); width: max-content; max-width: 92vw; overflow-wrap: anywhere }
 
 @container (max-width: 830px) {
   .ticket-line { grid-template-columns: minmax(0, 1fr) 98px 65px }
