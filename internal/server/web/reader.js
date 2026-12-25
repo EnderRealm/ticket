@@ -111,7 +111,8 @@ export function detail(ws, t, record, mobile = false) {
   </div>`
   const links = related(ws, t)
   return controls + `<div class="reader-grid"><div>
-    ${info}${epicProgress(ws, t)}<div class="manual-slot"></div>${grooming}
+    ${info}${ws.jobs?.all.some(r => r.ticket === t.id) ?
+      `<a href="#runs?ticket=${encodeURIComponent(t.id)}">Run history ${icon('right',14)}</a>` : ''}${epicProgress(ws, t)}<div class="manual-slot"></div>${grooming}
     ${section('Question', record.question)}
     ${section('Waiting on', record.waiting_on)}
     ${record.description ? `<section class="prose">${format(record.description.trim())}</section>` : ''}

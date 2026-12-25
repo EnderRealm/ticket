@@ -1,0 +1,36 @@
+.resource-line {
+  display: grid; align-items: center; gap: var(--space-12); padding-inline: var(--row-inset);
+  grid-template-columns: minmax(0,1fr) 110px 90px 118px 124px; font-size: var(--data-size); overflow-wrap: anywhere;
+}
+.resource-line .ref { flex-wrap: wrap; gap: var(--space-6) }
+.resource-line .subject > div { width: 100% }
+.resource-id { margin-right: auto; color: var(--ink-secondary); overflow-wrap: anywhere; font: var(--id-size)/var(--leading-body) var(--font-mono) }
+.resource-line > small, .resource-line > time { font-size: var(--type-meta) }
+.resource-line .ref small { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+@container (max-width: 875px) {
+  .resource-line { grid-template-columns: minmax(0,1fr) 106px 75px 100px }
+  .resource-line > :last-child { display: none }
+}
+@container (max-width: 670px) {
+  .resource-line { grid-template-columns: minmax(0,1fr) 106px 75px; padding-inline: var(--space-12) }
+  .resource-line > :nth-last-child(-n+2) { display: none }
+}
+@container (max-width: 510px) {
+  .resource-line { grid-template-columns: minmax(0,1fr) 94px; gap: var(--space-6) }
+  .resource-line > :nth-last-child(-n+3) { display: none }
+}
+.run-output { width: 100%; max-height: 45vh; overflow: auto; padding: var(--space-10); background: var(--surface-inset) }
+.run-output .prose { font: var(--id-size)/var(--leading-body) var(--font-mono); overflow-wrap: anywhere }
+#run-command fieldset { min-width: 0; display: grid; gap: var(--space-10); margin-block: var(--space-12) }
+#run-command .choice { display: flex; align-items: baseline; gap: var(--space-8); font-weight: var(--weight-regular) }
+#run-command small { display: block }
+#run-command code { overflow-wrap: anywhere; white-space: normal }
+#run-command textarea { min-height: 100px }
+.job-summary { display: flex; gap: var(--space-10); flex-wrap: wrap; font-size: var(--data-size); align-items: center; color: var(--ink-secondary) }
+.project-card .job-summary {
+  justify-content: space-between; color: var(--action); margin: 0 var(--pad) var(--space-18);
+  padding-top: var(--space-10); border-top: var(--row-divider); font-size: var(--type-meta); gap: var(--space-6);
+}
+.reader-grid .ticket-reference { display: flex; flex-wrap: wrap; justify-content: flex-start }
+.ticket-reference .ticket-id { margin-right: auto; min-width: 0 }
+.ticket-reference .square { width: var(--size-compact) }

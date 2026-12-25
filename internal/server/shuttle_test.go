@@ -111,3 +111,67 @@ func TestWeaverShuttleOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestWeaverShuttleActions(t *testing.T) {
+	var posts atomic.Int32
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const base = `"contract_version":"weft-service/v2","host_id":"h-real","as_of":9`
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "GET /v2/service":
+			fmt.Fprint(w, "{"+base+"}")
+		case "POST /v2/runs/r-1/resume":
+			b, _ := io.ReadAll(r.Body)
+			if r.Header.Get("Idempotency-Key") != "operation-1" || string(b) != `{"contract_version":"weft-service/v2","revision":8}` {
+				t.Error("lost operation identity or command body")
+			}
+			if posts.Add(1) > 1 {
+				w.Header().Set("Idempotent-Replayed", "true")
+			}
+			w.WriteHeader(202)
+			fmt.Fprint(w, "{"+base+`,"entry":{"state":"waiting"}}`)
+		case "GET /v2/runs/r-1/output?segment=1&stage=review&occurrence=2&attempt=3":
+			fmt.Fprint(w, "{"+base+`,"output":{}}`)
+		case "POST /v2/runs/r-1/stop":
+			w.WriteHeader(409)
+			fmt.Fprint(w, `{"contract_version":"weft-service/v2","error":{"code":"revision_conflict","message":"run changed"}}`)
+		default:
+			t.Errorf("unexpected dispatch %s %s", r.Method, r.URL)
+		}
+	}))
+	defer host.Close()
+	root, ms := fixture(t)
+	srv := start(t, root, ms, WithShuttle(host.URL))
+	post := func(action, expected string, want int, replay bool) {
+		t.Helper()
+		req, err := http.NewRequest("POST", srv.url+"/api/shuttle/runs/r-1/"+action, strings.NewReader(`{"contract_version":"weft-service/v2","revision":8}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+ownerToken)
+		req.Header.Set("X-Weaver-Shuttle-Origin", host.URL)
+		req.Header.Set("X-Weaver-Shuttle-Token", "shuttle-only")
+		req.Header.Set("X-Weaver-Shuttle-Host", expected)
+		req.Header.Set("Idempotency-Key", "operation-1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != want || (resp.Header.Get("Idempotent-Replayed") == "true") != replay {
+			t.Errorf("POST %s: %d %s", action, resp.StatusCode, b)
+		}
+	}
+	post("resume", "h-other", 409, false)
+	post("resume", "", 400, false)
+	post("dismiss", "h-real", 404, false)
+	post("stop", "h-real", 409, false)
+	post("resume", "h-real", 202, false)
+	post("resume", "h-real", 202, true)
+	if posts.Load() != 2 {
+		t.Error("host mismatch reached command")
+	}
+	if code, _ := shuttleCall(t, srv.url, host.URL, "runs/r-1/output?segment=1&stage=review&occurrence=2&attempt=3", "shuttle-only", "h-real"); code != 200 {
+		t.Error("output status", code)
+	}
+}

@@ -234,6 +234,7 @@ func (a *api) session(name string) (*mcp.ClientSession, error) {
 func (a *api) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/dashboard", a.dashboard)
 	mux.HandleFunc("GET /api/shuttle/{resource...}", a.shuttle)
+	mux.HandleFunc("POST /api/shuttle/{resource...}", a.shuttle)
 	mux.HandleFunc("GET /api/status", a.status)
 	mux.HandleFunc("GET /api/graph", a.graph)
 	mux.HandleFunc("GET /api/audit", a.audit)

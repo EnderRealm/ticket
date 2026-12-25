@@ -201,6 +201,14 @@ Disabled adapters return `not_served`. A changed origin or host returns
 leaving the Ticket connection usable. Other v2 errors carry their code
 prefixed by `shuttle_`. The service never treats a failed read as an empty list.
 
+Weaver also reads `runs/<id>` and
+`runs/<id>/output?segment=&stage=&occurrence=&attempt=` under
+`/api/shuttle/`. For commands it posts a v2 JSON body to
+`runs/<id>/{answer,stop,resume,fresh}`. The adapter checks the expected
+host against discovery before forwarding a command. It preserves the
+`Idempotency-Key`, response status and replay indication. An accepted
+queue entry describes the queued work, without predicting its outcome.
+
 ### `GET /api/status`
 
 The current revision, who is asking, and the machine's sync and journal loops.

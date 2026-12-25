@@ -11,7 +11,8 @@ export function rail(ws, page) {
     ['scratch', 'bookmark', 'Scratch pad', ws?.saved.length],
     ['tickets', 'ticket', 'Tickets'],
     ['test', 'lab', 'Test', ws?.tickets.filter(t => t.status === 'testing').length],
-    ['epics', 'epic', 'Epics']
+    ['epics', 'epic', 'Epics'],
+    ['runs', 'run', 'Runs', ws?.jobs.attention]
   ]
   const nav = tabs.map(([key, glyph, label, size]) =>
     `<a href="#${key}" title="${label}" ${key === page ? 'aria-current="page"' : ''}>
@@ -31,7 +32,6 @@ export function toolbar(ws, page, f) {
   const epics = page === 'epics'
   const stages = [['','All progress'], ['empty','No selected members'], ['pending','None finished'],
     ['partial','Partly finished'], ['finished','All finished']]
-  const projectOptions = [['', 'All selected'], ...ws.projects.map(p => [p, projectName(p)])]
   const states = inbox ? [['', 'All pending'], ['now', 'Up next'], ['later', 'Later']] :
     [['current', 'Active + recent'], ['', 'All statuses'], ...statuses.map(s => [s, title(s)]), ...metricFilters]
   const sorts = page === 'scratch' ? ['position','edited','title','project','status','priority','id'] :
@@ -42,24 +42,30 @@ export function toolbar(ws, page, f) {
   const priorities = [['', 'All priorities'], ...[0, 1, 2, 3, 4].map(i => [String(i), 'P' + i])]
   const stepCounts = testing && [...new Set(ws.tickets.filter(t => t.status === 'testing').map(t => t.testCount))]
     .sort((a,b) => a-b).map(n => [String(n), n + (n === 1 ? ' check' : ' checks')])
+  return toolbarFrame(ws, title(page).toLowerCase(), f, `
+      ${testing ? control('checks', 'Check count', [['','All checks'], ...stepCounts], f.checks, 'lab') : control('status', inbox ? 'Queue' : 'Status', states, f.status, inbox ? 'inbox' : 'all')}
+      ${epics ? control('stage', 'Progress', stages, f.stage, 'epic') : control('type', 'Ticket type', types, f.type, 'feature')}
+      ${control('priority', 'Priority', priorities, f.priority, 'priority')}`, sorts.map(key => [key, sortLabels[key]]))
+}
+
+export function toolbarFrame(ws, label, f, filters, options) {
+  const projectOptions = [['', 'All selected'], ...ws.projects.map(p => [p, projectName(p)])]
   return `<div class="toolbar">
     ${control('project', 'Project', projectOptions, f.project, 'folder')}
     <label class="query">${icon('search')}<input id="query" type="search" autocomplete="off"
-      placeholder="Search ${title(page).toLowerCase()}" aria-label="Search ${title(page).toLowerCase()}" value="${escape(f.query)}"></label>
+      placeholder="Search ${label}" aria-label="Search ${label}" value="${escape(f.query)}"></label>
     <button type="button" class="square filter-toggle" data-action="filters" aria-expanded="false" aria-label="Filters and sorting">${icon('filter')}</button>
     <div class="filters">
-      ${testing ? control('checks', 'Check count', [['','All checks'], ...stepCounts], f.checks, 'lab') : control('status', inbox ? 'Queue' : 'Status', states, f.status, inbox ? 'inbox' : 'all')}
-      ${epics ? control('stage', 'Progress', stages, f.stage, 'epic') : control('type', 'Ticket type', types, f.type, 'feature')}
-      ${control('priority', 'Priority', priorities, f.priority, 'priority')}
+      ${filters}
       <div class="sort">
-        ${control('sort', 'Sort by', sorts.map(key => [key, sortLabels[key]]), f.sort, 'sort')}
+        ${control('sort', 'Sort by', options, f.sort, 'sort')}
         ${button('direction', f.direction > 0 ? 'Sort descending' : 'Sort ascending', f.direction > 0 ? 'up' : 'down')}
       </div>
       ${button('reset', 'Reset filters', 'refresh')}
     </div></div>`
 }
 
-function heading(f, key, label = sortLabels[key]) {
+export function heading(f, key, label = sortLabels[key]) {
   const direction = f.direction === 1 ? 'asc' : 'desc'
   const arrow = f.sort === key ? icon(direction, 14) : ''
   const order = f.sort === key ? (f.direction === 1 ? ', ascending' : ', descending') : ''

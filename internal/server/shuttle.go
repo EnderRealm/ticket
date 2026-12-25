@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,8 +33,32 @@ func WithShuttle(origin string) Option {
 
 var shuttleID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
+var shuttleRun = regexp.MustCompile(`^runs/([A-Za-z0-9-]{1,64})(?:/(answer|resume|stop|fresh|output))?$`)
+var shuttleOutput = regexp.MustCompile(`^segment=[0-9]+&stage=[a-zA-Z0-9_-]+&occurrence=[0-9]+&attempt=[0-9]+$`)
+var operationID = regexp.MustCompile(`^[A-Za-z0-9-]{1,128}$`)
+
 func shuttlePath(r *http.Request) string {
 	resource := r.PathValue("resource")
+	if m := shuttleRun.FindStringSubmatch(resource); m != nil {
+		switch m[2] {
+		case "":
+			if r.Method == http.MethodGet && r.URL.RawQuery == "" {
+				return "/v2/" + resource
+			}
+		case "output":
+			if r.Method == http.MethodGet && shuttleOutput.MatchString(r.URL.RawQuery) {
+				return "/v2/" + resource + "?" + r.URL.RawQuery
+			}
+		default:
+			if r.Method == http.MethodPost && r.URL.RawQuery == "" {
+				return "/v2/" + resource
+			}
+		}
+		return ""
+	}
+	if r.Method != http.MethodGet {
+		return ""
+	}
 	if r.URL.RawQuery != "" {
 		if resource != "runs" {
 			return ""
@@ -76,28 +101,51 @@ func (a *api) shuttle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "shuttle_changed", "Shuttle’s address changed. Refresh and check Settings.")
 		return
 	}
-	upstream, err := http.NewRequestWithContext(r.Context(), http.MethodGet, a.shuttleOrigin+path, nil)
+	var payload io.Reader
+	if r.Method == http.MethodPost {
+		host, key := r.Header.Get("X-Weaver-Shuttle-Host"), r.Header.Get("Idempotency-Key")
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512<<10))
+		if !shuttleID.MatchString(host) || !operationID.MatchString(key) || err != nil || !json.Valid(body) {
+			writeError(w, http.StatusBadRequest, kindBadRequest, "A Shuttle action needs a host, operation ID and JSON body.")
+			return
+		}
+		// Resolve the host before addressing a run. The same run ID can exist
+		// on a replacement host at the configured origin.
+		if !a.relayShuttle(w, r, token, http.MethodGet, "/v2/service", nil, true) {
+			return
+		}
+		payload = bytes.NewReader(body)
+	}
+	a.relayShuttle(w, r, token, r.Method, path, payload, false)
+}
+
+func (a *api) relayShuttle(w http.ResponseWriter, r *http.Request, token, method, path string, payload io.Reader, probe bool) bool {
+	upstream, err := http.NewRequestWithContext(r.Context(), method, a.shuttleOrigin+path, payload)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, kindBadRequest, "Invalid Shuttle request.")
-		return
+		return false
 	}
 	upstream.Header.Set("Authorization", "Bearer "+token)
 	upstream.Header.Set("Accept", "application/json")
+	if method == http.MethodPost {
+		upstream.Header.Set("Content-Type", "application/json")
+		upstream.Header.Set("Idempotency-Key", r.Header.Get("Idempotency-Key"))
+	}
 	resp, err := shuttleHTTP.Do(upstream)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, kindUnavailable, "Could not reach Shuttle.")
-		return
+		return false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		writeError(w, http.StatusBadGateway, "shuttle_token", "Shuttle refused its token. Check Settings.")
-		return
+		return false
 	}
 	const limit = 16 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || len(body) > limit {
 		writeError(w, http.StatusBadGateway, kindUnreadable, "The Shuttle response is incomplete or too large.")
-		return
+		return false
 	}
 	var envelope struct {
 		Version string `json:"contract_version"`
@@ -110,7 +158,7 @@ func (a *api) shuttle(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.Unmarshal(body, &envelope) != nil || envelope.Version != shuttleContract {
 		writeError(w, http.StatusBadGateway, "shuttle_incompatible", "This host did not return a Shuttle v2 response.")
-		return
+		return false
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if resp.StatusCode >= 400 && envelope.Error.Code != "" && envelope.Error.Message != "" {
@@ -118,16 +166,23 @@ func (a *api) shuttle(w http.ResponseWriter, r *http.Request) {
 		} else {
 			writeError(w, http.StatusBadGateway, kindUnavailable, "Shuttle refused the request.")
 		}
-		return
+		return false
 	}
 	if envelope.Host == "" || envelope.AsOf == nil || *envelope.AsOf < 0 {
 		writeError(w, http.StatusBadGateway, kindUnreadable, "Shuttle returned an invalid response.")
-		return
+		return false
 	}
 	if expected := r.Header.Get("X-Weaver-Shuttle-Host"); expected != "" && expected != envelope.Host {
 		writeError(w, http.StatusConflict, "shuttle_changed", "Shuttle changed host. Refresh to reconnect.")
-		return
+		return false
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(body)
+	if !probe {
+		w.Header().Set("Content-Type", "application/json")
+		if resp.Header.Get("Idempotent-Replayed") == "true" {
+			w.Header().Set("Idempotent-Replayed", "true")
+		}
+		w.WriteHeader(resp.StatusCode)
+		w.Write(body)
+	}
+	return true
 }

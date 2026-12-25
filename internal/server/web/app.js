@@ -6,6 +6,10 @@ import {clearChecks, testControls} from './manual.js'
 import {filtered, initialFilters, matches, setPad, workspace} from './model.js'
 import {projects, projectControls} from './projects.js'
 import {detail} from './reader.js'
+import {resourceFilters, resourceList, resourceRows, resourceToolbar} from './resource.js'
+import {clearRunActions} from './run-actions.js'
+import {jobs} from './run-model.js'
+import {jobSummary, runs} from './runs.js'
 import {scratchControls, scratchList} from './scratch.js'
 import {settings} from './settings.js'
 import {scopeShuttle, Shuttle} from './shuttle.js'
@@ -17,7 +21,8 @@ const content = $('#page')
 const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
 const phone = matchMedia('(max-width: 720px)')
-const detailPages = ['tickets', 'test', 'epics']
+const resources = {runs}
+const detailPages = ['tickets', 'test', 'epics', ...Object.keys(resources)]
 const pages = ['inbox', 'projects', 'scratch', ...detailPages]
 const filters = {}
 let ws, updated, error, loading = false, page = 'inbox', focusID = ''
@@ -27,7 +32,10 @@ let start = 0, end = batch
 let selectedID = '', listTop = 0, detailTop = 0
 let connectionID
 let dock = readLocal('details', 'right')
-let lastData
+let lastData, loadingDetails
+const defaults = key => resources[key] ? resourceFilters(resources[key]) : initialFilters(key)
+const pageRows = () => resources[page] ? {result:resourceRows(ws,resources[page],filters[page],board)} :
+  filtered(ws,page,filters[page])
 let board = false, moving = false
 
 $('#toggle').innerHTML = icon('rail', 18)
@@ -85,20 +93,29 @@ function route(view = history.state) {
     focusID = parts.join('/')
   }
   if (!ws || view?.connectionID !== connectionID || view?.page !== page) view = null
-  board = page === 'tickets' && !focusID && (view?.board ?? (new URLSearchParams(search).get('view') === 'kanban'))
+  const params = new URLSearchParams(search)
+  const spec = resources[page]
+  board = Boolean(page === 'tickets' || spec?.board) && !focusID && (view?.board ?? (params.get('view') === (spec ? 'board' : 'kanban')))
   if (view?.filters) filters[page] = view.filters
+  else if (spec && (search || focusID || filters[page].ticket)) {
+    if (search || !focusID) filters[page] = resourceFilters(spec,params)
+    else if (ws && !pageRows().result.some(row => row.id === focusID)) filters[page] = defaults(page)
+  }
+  else if (page === 'inbox' && params.has('ticket')) {
+    filters.inbox = {...defaults('inbox'), query:params.get('ticket'), kind:'answer'}
+  }
   else if (detailPages.includes(page) && page !== 'tickets' && search) {
     filters[page] = {...initialFilters(page), project: new URLSearchParams(search).get('project') || ''}
   }
   else if (page === 'tickets' && search) {
-    const params = new URLSearchParams(search)
     filters.tickets = {...initialFilters('tickets'), project: params.get('project') || '',
       parent: params.get('parent') || '', status: params.get('status') ?? 'current', type: params.get('type') || ''}
   } else if (ws && page === 'tickets' && ((!focusID && filters.tickets.parent) ||
       (filters.tickets.project && !ws.projects.includes(filters.tickets.project)))) {
     filters.tickets = initialFilters('tickets')
   }
-  if (ws && focusID && ws.records.has(focusID)) {
+  if (spec && focusID && !view && dock === 'hidden') dock = 'right'
+  if (!spec && ws && focusID && ws.records.has(focusID)) {
     if (!view && dock === 'hidden') dock = 'right'
     if (!filtered(ws, page, filters[page]).result.some(t => t.id === focusID)) {
       filters[page] = {...initialFilters(page), status: ''}
@@ -111,7 +128,7 @@ function route(view = history.state) {
   detailTop = view?.detailTop || 0
   if (dialog.open) dialog.close()
   if (narrow.matches) updateRail(false)
-  document.title = title(page) + ' · Weaver'
+  document.title = (spec?.label || title(page)) + ' · Weaver'
   render()
   restoreScroll(view)
   if (ws && location.hash === '#projects/manage') {
@@ -170,12 +187,47 @@ async function refresh(force = false) {
   }
 }
 
+function attachProviders() {
+  ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
+  ws.jobs = jobs(ws)
+}
+
+function redrawProviders() {
+  if (resources[page] || page === 'projects' || (page === 'tickets' && loaded && !dialog.open)) {
+    const view = viewState()
+    render()
+    restoreScroll(view)
+  } else {
+    ensureJobs()
+    header()
+  }
+}
+
+async function ensureJobs() {
+  const data = shuttle.data
+  const activeOnly = !['runs','projects'].includes(page)
+  if (!['ready','partial'].includes(data.state) || loadingDetails === data ||
+      !ws.shuttle.runs.some(row => !row.full && !row.detailError && (!activeOnly || row.state === 'active'))) return
+  loadingDetails = data
+  try {
+    await shuttle.details(ws.selection,activeOnly)
+  } catch (err) {
+    if (data === shuttle.data && err.kind === 'unauthenticated') resetConnection(err)
+    return
+  } finally {
+    if (loadingDetails === data) loadingDetails = undefined
+  }
+  if (!ws || shuttle.data !== data) return
+  attachProviders()
+  redrawProviders()
+}
+
 async function refreshShuttle() {
   if (!ws) return
   const graph = ws.data
   const pending = shuttle.refresh(graph.shuttle_origin)
   const attempted = shuttle.data
-  ws.shuttle = scopeShuttle(attempted, ws.selection)
+  attachProviders()
   try {
     await pending
   } catch (err) {
@@ -183,12 +235,13 @@ async function refreshShuttle() {
     return
   }
   if (ws?.data !== graph || (attempted !== shuttle.data && shuttle.data.state === 'loading')) return
-  ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
-  header()
+  attachProviders()
+  redrawProviders()
 }
 
 function openSettings() {
   settings(resetConnection, shuttle, (origin, token) => {
+    clearRunActions()
     shuttle.configure(origin, token)
     refreshShuttle()
   })
@@ -196,6 +249,7 @@ function openSettings() {
 
 function resetConnection(reason) {
   shuttle.configure()
+  clearRunActions()
   if (reason) {
     connect('')
     if (dialog.open) dialog.close()
@@ -208,7 +262,7 @@ function resetConnection(reason) {
   connectionID = performance.timeOrigin + performance.now()
   loading = false
   clearChecks()
-  for (const key of ['inbox', 'scratch', ...detailPages]) filters[key] = initialFilters(key)
+  for (const key of ['inbox', 'scratch', ...detailPages]) filters[key] = defaults(key)
   if (connected()) refresh()
   else render()
 }
@@ -238,6 +292,7 @@ function render() {
     content.innerHTML = disconnected()
     return
   }
+  ensureJobs()
   if (page === 'projects') {
     content.innerHTML = projects(ws)
     return
@@ -258,30 +313,50 @@ function render() {
       return
     }
   }
-  const mode = page === 'tickets' ? boardSelector(board) : page === 'scratch' ?
+  const spec = resources[page]
+  const mode = spec?.board ? boardSelector(board,'Board') : page === 'tickets' ? boardSelector(board) : page === 'scratch' ?
     `<button class="secondary" data-action="pad-add">${icon('plus')}Add ticket</button>` : ''
   const layout = board || !detailPages.includes(page) ? '' : `<div class="segments" role="group" aria-label="Details layout">
     ${[['right', 'panelRight', 'Details on right'], ['bottom', 'bottom', 'Details below'], ['hidden', 'none', 'Hide details']]
       .map(([key, glyph, label]) => `<button data-action="dock" data-value="${key}" aria-pressed="${dock === key}"
        aria-label="${label}" title="${label}">${icon(glyph)}</button>`).join('')}</div>`
-  content.innerHTML = `<div class="page-title"><h1>${title(page)} <span id="total"></span></h1><div class="page-controls">${mode}${layout}</div></div>
-    ${views.toolbar(ws, page, f)}${views.memberScope(ws, f)}<div id="results"></div>`
+  content.innerHTML = `<div class="page-title"><h1>${spec?.label || title(page)} <span id="total"></span></h1><div class="page-controls">${mode}${layout}</div></div>
+    ${spec ? resourceToolbar(ws,spec,f) : views.toolbar(ws, page, f)}${views.memberScope(ws, f)}<div id="results"></div>`
   results()
 }
 
 function results() {
   reading?.abort()
   const f = filters[page]
-  const rows = filtered(ws, page, f)
+  const spec = resources[page]
+  const rows = pageRows()
   const all = rows.result
   const inbox = page === 'inbox'
   const dest = $('#results')
   $('#total').innerHTML = count(all.length)
+  if (spec) {
+    const problem = spec.problem(ws)
+    if (problem) {
+      $('#total').innerHTML = ''
+      dest.innerHTML = problem
+      return
+    }
+    if (focusID && !all.some(row => row.id === focusID)) {
+      dest.innerHTML = empty('Record unavailable','It may have moved or be outside the selected projects.',
+        '<a href="#' + page + '">Back to ' + spec.label + '</a>')
+      return
+    }
+    if (!all.length && !board) {
+      dest.innerHTML = empty('No matching ' + spec.label.toLowerCase(), 'Check the project, search and filters.',
+        '<button class="secondary" data-action="reset">Reset filters</button>')
+      return
+    }
+  }
   if (page === 'scratch') {
     dest.innerHTML = scratchList(ws, all)
     return
   }
-  if (focusID && !inbox) {
+  if (!spec && focusID && !inbox) {
     const wanted = ws.records.get(focusID)
     if (!wanted) {
       dest.innerHTML = empty('Ticket unavailable', ws.data.complete ? 'This ticket is missing or has moved.' : 'The current graph is incomplete.',
@@ -303,8 +378,13 @@ function results() {
       return
     }
   }
-  const tabs = inbox ? views.inboxTabs(rows, f) : ''
+  const tabs = inbox ? views.inboxTabs(rows,f) : page === 'runs' && !board ?
+    `<div class="job-summary">${jobSummary(all)}<span>${all.filter(row => row.attention).length} need attention</span></div>` : ''
   if (board) {
+    if (spec) {
+      spec.board(dest,ws,all,selectedID)
+      return
+    }
     if (!all.some(t => t.id === selectedID)) selectedID = all[0]?.id || ''
     kanban(dest, ws, all, selectedID, moveTicket)
     return
@@ -324,7 +404,7 @@ function results() {
   const details = !inbox && (phone.matches ? Boolean(focusID) : dock !== 'hidden')
   const list = all.slice(start, end)
   dest.innerHTML = tabs + `<div class="workspace ${details ? dock : 'hidden'}">
-    ${inbox ? views.inbox(ws, list, f) : views.tickets(ws, list, f, selected.id, page)}
+    ${spec ? resourceList(ws,spec,list,f,selected.id) : inbox ? views.inbox(ws, list, f) : views.tickets(ws, list, f, selected.id, page)}
     ${details ? '<article id="detail" class="panel scroll"></article>' : ''}
   </div>`
   const table = $('.list')
@@ -336,7 +416,16 @@ function results() {
     const row = table.querySelector('[aria-current]')
     table.scrollTop = Math.max(0, row.offsetTop - table.clientHeight / 2)
   }
-  if (details) readTicket(selected)
+  if (details) readDetails(selected)
+}
+
+function readDetails(item) {
+  if (!resources[page]) return readTicket(item)
+  reading?.abort()
+  reading = new AbortController()
+  const panel = $('#detail')
+  resources[page].detail(panel,ws,item,{shuttle, refresh, mobile:phone.matches, signal:reading.signal})
+  panel.scrollTop = detailTop
 }
 
 async function readTicket(ticket) {
@@ -403,7 +492,7 @@ function reviewDecision(value) {
     else ws.groomed.add(value)
     saveLocal('groomed', [...ws.groomed])
     ws = workspace(ws.data, ws)
-    ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
+    attachProviders()
     const view = viewState()
     render()
     restoreScroll(view)
@@ -470,17 +559,17 @@ function search() {
 
 function changeFilter(key, value) {
   const f = filters[page]
-  if (key === 'reset') filters[page] = initialFilters(page)
+  if (key === 'reset') filters[page] = defaults(page)
   else f[key] = value
   start = 0
   end = batch
   if (detailPages.includes(page)) {
-    const keep = key !== 'reset' && selectedID && filtered(ws, page, filters[page]).result.some(t => t.id === selectedID)
+    const keep = key !== 'reset' && selectedID && pageRows().result.some(t => t.id === selectedID)
     if (!keep) {
       selectedID = focusID = ''
       listTop = detailTop = 0
     }
-    history.replaceState(null, '', board ? '#tickets?view=kanban' : rowLink(page, focusID))
+    history.replaceState(null, '', board ? boardPath() : rowLink(page, focusID))
   }
   if (key === 'query') {
     results()
@@ -496,10 +585,14 @@ function toggleFilters() {
   $('.filter-toggle').setAttribute('aria-expanded', open)
 }
 
+function boardPath() {
+  return page === 'tickets' ? '#tickets?view=kanban' : '#' + page + '?view=board'
+}
+
 function switchView(value) {
   board = value === 'board'
   focusID = ''
-  history.replaceState(null, '', board ? '#tickets?view=kanban' : rowLink(page))
+  history.replaceState(null, '', board ? boardPath() : rowLink(page))
   render()
   if (board) $('.board-card[aria-current]')?.scrollIntoView({block: 'nearest', inline: 'nearest'})
   rememberView()
@@ -526,7 +619,7 @@ function selectRow(id, arrow = false) {
   if (row && ($('#detail') || arrow)) {
     $('.ticket-list [aria-current]')?.removeAttribute('aria-current')
     row.setAttribute('aria-current', 'true')
-    if ($('#detail')) readTicket(ws.records.get(id))
+    if ($('#detail')) readDetails(resources[page] ? pageRows().result.find(item => item.id === id) : ws.records.get(id))
   } else {
     render()
     $('.list').scrollTop = view.listTop
@@ -540,7 +633,7 @@ function selectRow(id, arrow = false) {
 }
 
 function moveSelection(delta) {
-  const rows = filtered(ws, page, filters[page]).result
+  const rows = pageRows().result
   const index = rows.findIndex(t => t.id === selectedID)
   if (index >= 0 && rows[index + delta]) selectRow(rows[index + delta].id, true)
 }
@@ -561,7 +654,7 @@ const projectAction = projectControls(() => ws, layout => {
   const railTop = $('#rail').scrollTop
   saveLocal('directory', layout)
   ws = workspace(ws.data, {...ws, layout})
-  ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
+  attachProviders()
   for (const f of Object.values(filters)) {
     if (f.project && !ws.projects.includes(f.project)) f.project = ''
   }
@@ -616,6 +709,7 @@ function handle(action, value, control) {
     case 'close': if (!dialog.dataset.saving) dialog.close(); break
     case 'retry': refresh(); break
     case 'copy': copy(value); break
+    case 'resource-url': copy(new URL(value, location.href).href); break
     case 'url': copy(new URL(rowLink(page === 'epics' ? page : 'tickets', value), location.href).href); break
     case 'clear-parent': changeFilter('parent', ''); break
     case 'reset': changeFilter('reset'); break
@@ -631,7 +725,7 @@ function handle(action, value, control) {
       else ws.later.add(value)
       saveLocal('later', Array.from(ws.later))
       ws = workspace(ws.data, ws)
-      ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
+      attachProviders()
       results()
       break
     }
@@ -720,5 +814,5 @@ window.addEventListener('hashchange', () => route())
 narrow.addEventListener('change', () => updateRail(!narrow.matches))
 phone.addEventListener('change', render)
 updateRail(!narrow.matches)
-for (const key of ['inbox', 'scratch', ...detailPages]) filters[key] = initialFilters(key)
+for (const key of ['inbox', 'scratch', ...detailPages]) filters[key] = defaults(key)
 route()

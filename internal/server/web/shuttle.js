@@ -27,6 +27,7 @@ function empty(origin, state) {
 export class Shuttle {
   #token = ''
   #controller
+  #details = new Map()
   data = empty('', 'disabled')
 
   constructor(request) {
@@ -35,21 +36,61 @@ export class Shuttle {
 
   configure(origin = '', token = '') {
     this.#controller?.abort()
+    this.#details.clear()
     this.#token = token.trim()
     this.data = empty(origin, origin ? 'disconnected' : 'disabled')
   }
 
   get connected() { return Boolean(this.#token) }
 
-  async read(path, signal, host = this.data.host) {
+  async read(path, signal, host = this.data.host, operation) {
     if (!this.connected) throw new Error('Enter a Shuttle token in Settings.')
     const headers = {'X-Weaver-Shuttle-Origin':this.data.origin, 'X-Weaver-Shuttle-Token':this.#token}
     if (host) headers['X-Weaver-Shuttle-Host'] = host
-    const result = await this.request('shuttle/' + path, undefined, signal, headers)
+    if (operation) headers['Idempotency-Key'] = operation.key
+    const body = operation && {contract_version:version, ...operation.body}
+    const result = await this.request('shuttle/' + path, body, signal, headers)
     if (result?.contract_version !== version || !id(result.host_id) ||
         !Number.isSafeInteger(result.as_of) || result.as_of < 0) throw invalid('Expected a Shuttle v2 response.')
     if (host && result.host_id !== host) throw Object.assign(new Error('Shuttle changed host. Refresh to reconnect.'), {kind:'shuttle_changed'})
     return result
+  }
+
+  // The history index has no stage, stall or price. Read selected jobs
+  // with bounded concurrency. Retained terminal runs can reuse their exact
+  // host / run / update revision across refreshes.
+  async details(selection, activeOnly) {
+    const data = this.data
+    const pending = data.runs.filter(r => selection.has(r.project) && !r.full && !r.detailError &&
+      (!activeOnly || r.state === 'active'))
+    if (!pending.length) return
+    const {signal} = this.#controller
+    const worker = async () => {
+      while (pending.length && !signal.aborted) {
+        const row = pending.shift()
+        const key = [data.host,row.run_id,row.ticket,row.updated_at].join('|')
+        try {
+          let full = this.#details.get(key)
+          if (!full) {
+            const {run} = await this.read('runs/' + row.run_id, signal, data.host)
+            if (signal.aborted) return
+            if (!run || run.run_id !== row.run_id || run.ticket !== row.ticket ||
+                run.project !== row.project || run.updated_at !== row.updated_at ||
+                !Array.isArray(run.stages) || !Array.isArray(run.segments)) {
+              throw new Error('Job changed or the response did not match. Refresh Runs.')
+            }
+            full = run
+            if (run.state === 'over' && run.updated_at) this.#details.set(key,full)
+          }
+          row.full = full
+        } catch (err) {
+          if (err.kind === 'unauthenticated') throw err
+          if (signal.aborted) return
+          row.detailError = err.message
+        }
+      }
+    }
+    await Promise.all(Array.from({length:Math.min(5,pending.length)},worker))
   }
 
   async refresh(origin) {
@@ -83,6 +124,7 @@ export class Shuttle {
         } catch (err) {
           if (['shuttle_changed','shuttle_token','unauthenticated'].includes(err.kind)) throw err
           data.issues.push(capability + ' · ' + err.message)
+          if (capability === 'history') data.historyIssue = err.message
         }
       }
       const read = async path => {

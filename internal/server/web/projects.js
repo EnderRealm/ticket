@@ -1,5 +1,6 @@
 import {archive, move, percent, pin, summaries} from './directory.js'
 import {icon, mark} from './icons.js'
+import {jobSummary} from './runs.js'
 import {bindDrag} from './project-drag.js'
 import {$, button, count, empty, escape, modal, priority, projectName, recordTitle, rowLink, toast} from './ui.js'
 
@@ -88,6 +89,7 @@ function card(ws, g) {
   const state = states[g.status]
   const stateLink = g.status === 'nofront' ? 'unfinished' : g.status
   const name = escape(projectName(p))
+  const jobs = ws.jobs?.all.filter(row => row.project === p) || []
   return `<article class="panel project-card" aria-label="${name}" data-project="${key}" data-size="${size}">
     <div class="card-head">${grip(p)}
       <h2><a href="${drill(p)}" title="${name}" draggable="false">${mark(p)}<span>${name}</span></a></h2>
@@ -99,6 +101,8 @@ function card(ws, g) {
     <div class="totals">${metrics.map(([key, label]) => `<a href="${drill(p, key)}">
       <b class="${g[key] ? '' : 'zero'}">${g[key]}</b><span>${label}</span></a>`).join('')}</div>
     ${highlights(g, ws)}
+    ${jobs.length ? `<a class="job-summary" href="#runs?project=${encodeURIComponent(p)}">${jobSummary(jobs)}
+      ${jobs.some(r => r.attention) ? '<span>' + jobs.filter(r => r.attention).length + ' need attention</span>' : ''}</a>` : ''}
     <div class="stub"><button class="size-toggle" data-action="project-toggle" data-value="${key}"
       aria-label="Toggle card size for ${name}" title="Toggle card size">${icon('down')}${icon('down')}</button>
       <div class="velocity-head"><strong>Velocity</strong>

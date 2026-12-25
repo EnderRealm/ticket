@@ -777,6 +777,14 @@ Settings reports the host, version, capabilities, last read and any partial
 results. Refresh reloads discovery and the paginated history, questions and
 queue. Disconnect Shuttle to keep using Ticket alone.
 
+With Shuttle connected, **Runs** lists jobs, including queued work. **Board**
+shows the newest job per ticket under Work, Review, Verify or Land. Open a
+job to see earlier attempts, execution evidence and retained output. Available
+controls follow Shuttle's capabilities and the run revision. Resume and
+answers may queue work. A fresh retry requires confirming the retained
+worktree and head. Project cards link to matching history and identify
+incomplete cost coverage.
+
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list
 or hide them. A ticket shows its criteria, history, parent, members, links and blocking
