@@ -25,6 +25,8 @@ case "$*" in
     "session-report --agent=codex-cli --session=--db=bad --limit=1000")
         echo '{"state":"not_found","session":null}'
         exit 1 ;;
+    "cost-report --since=2026-10-02")
+        echo '{"runs":[{"ticket":"ticket/a-0001","cost_usd":0},{"ticket":"loom/a-0001","cost_usd":19},{"ticket":"a-0001","cost_usd":4}]}' ;;
     "run-report --run=worker-2")
         echo '{"run":{"run_id":"worker-2"}}' ;;
     "sessions --project=unavailable --limit=1000")
@@ -59,6 +61,10 @@ esac
 		{"sessions", `{"projects":["unavailable"]}`, 200, "store_missing"},
 		{"session-report", `{"agent":"codex-cli","session":"--db=bad"}`, 200, "not_found"},
 		{"run-report", `{"run":"worker-2"}`, 200, "worker-2"},
+		{"cost-report", `{"projects":["ticket"],"since":"2026-10-02"}`, 200, `"runs":[{"ticket":"ticket/a-0001","cost_usd":0}]`},
+		{"cost-report", `{"projects":["missing"],"since":"2026-10-02"}`, 200, `"runs":[]`},
+		{"cost-report", `{}`, 400, ""},
+		{"cost-report", `{"projects":["ticket"],"cursor":"more"}`, 400, ""},
 		{"run-report", `{"run":"missing"}`, 502, "loom_unavailable"},
 		{"sessions", `{}`, 400, ""},
 		{"sessions", `{"projects":[""]}`, 400, ""},

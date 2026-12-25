@@ -8,16 +8,22 @@ export function rail(ws, page) {
   const tabs = [
     ['inbox', 'inbox', 'Inbox', ws?.decisions.length],
     ['projects', 'grid', 'Projects'],
+    ['activity', 'chart', 'Activity'],
     ['scratch', 'bookmark', 'Scratch pad', ws?.saved.length],
+    ['Planning'],
     ['tickets', 'ticket', 'Tickets'],
-    ['test', 'lab', 'Test', ws?.tickets.filter(t => t.status === 'testing').length],
     ['epics', 'epic', 'Epics'],
     ['books', 'folio', 'Books'],
+    ['Execution'],
     ['runs', 'run', 'Runs', ws?.jobs.attention],
     ['sessions', 'terminal', 'Sessions'],
-    ['observers', 'pulse', 'Observers']
+    ['Quality'],
+    ['test', 'lab', 'Test', ws?.tickets.filter(t => t.status === 'testing').length],
+    ['observers', 'pulse', 'Observers'],
+    ['Operations'],
+    ['metrics', 'bars', 'Metrics']
   ]
-  const nav = tabs.map(([key, glyph, label, size]) =>
+  const nav = tabs.map(([key, glyph, label, size]) => !glyph ? `<span class="rail-section">${key}</span>` :
     `<a href="#${key}" title="${label}" ${key === page ? 'aria-current="page"' : ''}>
       ${icon(glyph, 18)}<span>${label}</span>${size ? count(size) : ''}</a>`).join('')
   return `<nav aria-label="Main navigation">${nav}</nav>${projectRail(ws)}`

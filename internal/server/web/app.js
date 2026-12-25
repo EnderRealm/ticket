@@ -1,3 +1,4 @@
+import {activity} from './activity.js'
 import {boardSelector, kanban, moveIssue} from './board.js'
 import {books} from './books.js'
 import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
@@ -5,6 +6,7 @@ import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
 import {Loom} from './loom.js'
 import {clearChecks, testControls} from './manual.js'
+import {metrics} from './metrics.js'
 import {filtered, initialFilters, matches, setPad, workspace} from './model.js'
 import {observers} from './observers.js'
 import {projects, projectControls} from './projects.js'
@@ -26,7 +28,7 @@ const content = $('#page')
 const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
 const phone = matchMedia('(max-width: 720px)')
-const resources = {runs, books, observers, sessions}
+const resources = {runs, books, observers, sessions, activity, metrics}
 const detailPages = ['tickets', 'test', 'epics', ...Object.keys(resources)]
 const pages = ['inbox', 'projects', 'scratch', ...detailPages]
 const filters = {}
@@ -118,6 +120,13 @@ function route(view = history.state) {
   } else if (ws && page === 'tickets' && ((!focusID && filters.tickets.parent) ||
       (filters.tickets.project && !ws.projects.includes(filters.tickets.project)))) {
     filters.tickets = initialFilters('tickets')
+  }
+  if (!view && page === 'metrics') {
+    if (focusID) filters.metrics.provider = focusID.startsWith('invocation/') ? 'loom' : ''
+    else if (!search && !shuttle.connected && ws?.data.loom_available) filters.metrics.provider = 'loom'
+  }
+  if (!view && page === 'activity' && focusID && ws && !pageRows().result.some(r => r.id === focusID)) {
+    filters.activity = {...defaults('activity'),period:'month'}
   }
   if (spec && focusID && !view && dock === 'hidden') dock = 'right'
   if (!spec && ws && focusID && ws.records.has(focusID)) {
@@ -225,12 +234,33 @@ function attachProviders() {
 function redrawProviders() {
   if (resources[page] || page === 'projects' || (page === 'tickets' && loaded && !dialog.open)) {
     const view = viewState()
+    const query = document.activeElement === $('#query') ? [$('#query').selectionStart,$('#query').selectionEnd] : null
     render()
     restoreScroll(view)
+    if (query && $('#query')) {
+      $('#query').focus({preventScroll:true})
+      $('#query').setSelectionRange(...query)
+    }
   } else {
     ensureJobs()
     header()
   }
+}
+
+async function ensureCosts() {
+  const data = ws.loom
+  if (data.state === 'disabled' || data.costs || !data.projects.length) return
+  data.costs = {loading:true}
+  try {
+    const result = await request('loom/cost-report',{projects:data.projects},loom.controller.signal)
+    if (!Array.isArray(result.runs)) throw new Error('Missing Loom cost report.')
+    data.costs = result
+  } catch (err) {
+    if (data !== ws?.loom) return
+    if (err.kind === 'unauthenticated') return resetConnection(err)
+    data.costs = {error:err.message}
+  }
+  if (data === ws?.loom && page === 'metrics' && filters.metrics.provider === 'loom') redrawProviders()
 }
 
 async function ensureLoom() {
@@ -243,16 +273,16 @@ async function ensureLoom() {
     return
   }
   if (ws?.loom !== data) return
-  if (page === 'sessions') redrawProviders()
+  if (['sessions','activity','metrics'].includes(page)) redrawProviders()
   if (page === 'runs' && reading) {
     jobEvidence($('#detail'),ws,ws.jobs.all.find(r => r.id === selectedID),{loom,signal:reading.signal})
   }
-  $('#workspace-search')?.oninput()
+  if ($('#workspace-search')) sessionResults()
 }
 
 async function ensureJobs() {
   const data = shuttle.data
-  const activeOnly = !['runs','projects','sessions'].includes(page)
+  const activeOnly = !['runs','projects','sessions','metrics'].includes(page)
   if (!['ready','partial'].includes(data.state) || loadingDetails === data ||
       !ws.shuttle.runs.some(row => !row.full && !row.detailError && (!activeOnly || row.state === 'active'))) return
   loadingDetails = data
@@ -346,7 +376,8 @@ function render() {
     return
   }
   ensureJobs()
-  if (['runs','sessions'].includes(page)) ensureLoom()
+  if (['runs','sessions','activity','metrics'].includes(page)) ensureLoom()
+  if (page === 'metrics' && filters.metrics.provider === 'loom') ensureCosts()
   ensureCatalog(resources[page])
   if (page === 'projects') {
     content.innerHTML = projects(ws)
@@ -390,7 +421,7 @@ function results() {
   const dest = $('#results')
   $('#total').innerHTML = count(all.length)
   if (spec) {
-    const problem = spec.problem(ws)
+    const problem = spec.problem(ws,f)
     if (problem) {
       $('#total').innerHTML = ''
       dest.innerHTML = problem
@@ -402,7 +433,7 @@ function results() {
       return
     }
     if (!all.length && !board) {
-      dest.innerHTML = empty('No matching ' + spec.label.toLowerCase(), 'Check the project, search and filters.',
+      dest.innerHTML = (spec.summary?.(ws,all,f) || '') + empty('No matching ' + spec.label.toLowerCase(), 'Check the project, search and filters.',
         '<button class="secondary" data-action="reset">Reset filters</button>')
       return
     }
@@ -434,8 +465,9 @@ function results() {
     }
   }
   const issue = spec?.issue?.(ws) || ws.catalogs[page]?.issue
-  const tabs = issue ? `<div class="warning">${escape(issue)}</div>` : inbox ? views.inboxTabs(rows,f) : page === 'runs' && !board ?
-    `<div class="job-summary">${jobSummary(all)}<span>${all.filter(row => row.attention).length} need attention</span></div>` : ''
+  const tabs = spec?.summary ? spec.summary(ws,all,f) : issue ? `<div class="warning">${escape(issue)}</div>` : inbox ? views.inboxTabs(rows,f) : page === 'runs' && !board ?
+    `<div class="job-summary">${jobSummary(all)}<span>${all.filter(row => row.attention).length} need attention</span>
+      ${!f.ticket && !f.stage && !f.origin && !f.state && !f.query ? `<a href="#metrics?project=${encodeURIComponent(f.project)}">Metrics ${icon('right',14)}</a>` : ''}</div>` : ''
   if (board) {
     if (spec) {
       spec.board(dest,ws,all,selectedID)
@@ -480,7 +512,7 @@ function readDetails(item) {
   reading?.abort()
   reading = new AbortController()
   const panel = $('#detail')
-  resources[page].detail(panel,ws,item,{shuttle, loom, refresh, mobile:phone.matches, signal:reading.signal})
+  resources[page].detail(panel,ws,item,{shuttle, loom, refresh, filters:filters[page], mobile:phone.matches, signal:reading.signal})
   panel.scrollTop = detailTop
 }
 
@@ -599,22 +631,29 @@ async function markReady(id, control) {
   }
 }
 
+function sessionResults() {
+  const query = $('#workspace-search').value
+  const rows = resourceRows(ws,sessions,{...defaults('sessions'),query}).slice(0,20)
+  const state = ws.loom.state === 'loading' ? 'Reading Loom sessions…' : ws.loom.issue || ''
+  $('#session-results').innerHTML = (rows.length ? '<h3>Sessions</h3>' : '') +
+    rows.map(r => `<div class="related">${mark(r.project)}
+      <a href="${rowLink('sessions',r.id)}">${escape(r.title)} · ${escape(r.id)}</a></div>`).join('') +
+    (state ? '<p>' + escape(state) + '</p>' : '')
+}
+
 function search() {
   if (!ws || dialog.open) return
   ensureLoom()
   modal('Search workspace', `<input id="workspace-search" type="search" aria-label="Search workspace" placeholder="Ticket, session, project or ID" autocomplete="off">
-    <div class="search-results"></div>`)
+    <div class="search-results"><div id="ticket-results"></div><div id="session-results"></div><p class="search-empty" role="status">No matching records.</p></div>`)
   const input = $('#workspace-search')
   input.oninput = () => {
     const found = ws.tickets.filter(t => matches(t, input.value)).sort((a, b) => b.changed.localeCompare(a.changed)).slice(0, 40)
     const tickets = found.map(t => `<div class="related">${mark(t.project)}
       ${recordTitle(ws, t)}${idButton(t.id)}</div>`).join('')
-    const rows = resourceRows(ws,sessions,{...defaults('sessions'),query:input.value}).slice(0,20)
-    const links = rows.map(r => `<div class="related">${mark(r.project)}
-      <a href="${rowLink('sessions',r.id)}">${escape(r.title)} · ${escape(r.id)}</a></div>`).join('')
-    const state = ws.loom.state === 'loading' ? 'Reading Loom sessions…' : ws.loom.issue || ''
-    $('.search-results').innerHTML = (links ? '<h3>Sessions</h3>' + links + '<h3>Tickets</h3>' : '') +
-      tickets + (!links && !tickets ? '<p>No matching records.</p>' : '') + (state ? '<p>' + escape(state) + '</p>' : '')
+    $('#ticket-results').innerHTML = tickets ? '<h3>Tickets</h3>' + tickets : ''
+    sessionResults()
+    $('.search-results').scrollTop = 0
   }
   input.oninput()
   input.focus()
@@ -622,7 +661,12 @@ function search() {
 
 function changeFilter(key, value) {
   const f = filters[page]
-  if (key === 'reset') filters[page] = defaults(page)
+  if (page === 'activity' && key === 'period') f.interval = ''
+  if (page === 'metrics' && key === 'provider') f.agent = ''
+  if (key === 'reset') {
+    filters[page] = defaults(page)
+    if (page === 'metrics') filters.metrics.provider = f.provider
+  }
   else f[key] = value
   start = 0
   end = batch
@@ -777,6 +821,8 @@ function handle(action, value, control) {
     case 'clear-parent': changeFilter('parent', ''); break
     case 'reset': changeFilter('reset'); break
     case 'filters': toggleFilters(); break
+    case 'interval': changeFilter('interval',f.interval === value ? '' : value); break
+    case 'breakdown': changeFilter(f.agent ? 'project' : 'agent',value); break
     case 'kind': changeFilter('kind', value); break
     case 'direction': changeFilter('direction', -f.direction); break
     case 'sort':
@@ -841,6 +887,7 @@ content.addEventListener('submit', event => {
 document.addEventListener('change', event => {
   const field = event.target
   if (field.matches('.toolbar select')) changeFilter(field.name, field.value)
+  if (field.id === 'interval-picker') changeFilter('interval',field.value)
 })
 document.addEventListener('input', event => {
   if (event.target.id === 'query') changeFilter('query', event.target.value)

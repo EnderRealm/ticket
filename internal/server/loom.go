@@ -43,7 +43,7 @@ type loomQuery struct {
 func (q loomQuery) args(resource string) []string {
 	args := []string{resource}
 	switch resource {
-	case "sessions":
+	case "sessions", "cost-report":
 		// Omitting --project altogether would request the entire store.
 		if len(q.Projects) == 0 || q.Agent != "" || q.Session != "" || q.Run != "" {
 			return nil
@@ -52,7 +52,9 @@ func (q loomQuery) args(resource string) []string {
 			if strings.TrimSpace(project) == "" {
 				return nil
 			}
-			args = append(args, "--project="+project)
+			if resource == "sessions" {
+				args = append(args, "--project="+project)
+			}
 		}
 	case "session-report":
 		if q.Agent == "" || q.Session == "" || q.Run != "" || len(q.Projects) != 0 {
@@ -72,6 +74,12 @@ func (q loomQuery) args(resource string) []string {
 	}
 	if q.Until != "" {
 		args = append(args, "--until="+q.Until)
+	}
+	if resource == "cost-report" {
+		if q.Cursor != "" {
+			return nil
+		}
+		return args
 	}
 	if q.Cursor != "" {
 		args = append(args, "--cursor="+q.Cursor)
@@ -108,12 +116,48 @@ func (a *api) loom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data, ok := a.loomReport(ctx, args)
+	if ok && args[0] == "cost-report" {
+		data, ok = scopeCosts(data, q.Projects)
+	}
 	if !ok {
 		writeError(w, http.StatusBadGateway, "loom_unavailable", "Loom could not return this report. Check the server’s Loom installation and summary store.")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(data)
+}
+
+// cost-report takes time bounds but has no project flag. A session can
+// span projects, so the invocation's qualified ticket owns its cost.
+func scopeCosts(data []byte, projects []string) ([]byte, bool) {
+	var report struct {
+		Since string            `json:"since"`
+		Until string            `json:"until"`
+		Runs  []json.RawMessage `json:"runs"`
+	}
+	if json.Unmarshal(data, &report) != nil || report.Runs == nil {
+		return nil, false
+	}
+	selected := make(map[string]bool)
+	for _, p := range projects {
+		selected[p] = true
+	}
+	rows := report.Runs[:0]
+	for _, row := range report.Runs {
+		var r struct {
+			Ticket string `json:"ticket"`
+		}
+		if json.Unmarshal(row, &r) != nil {
+			return nil, false
+		}
+		project, id, ok := strings.Cut(r.Ticket, "/")
+		if ok && id != "" && selected[project] {
+			rows = append(rows, row)
+		}
+	}
+	report.Runs = rows
+	scoped, err := json.Marshal(report)
+	return scoped, err == nil
 }
 
 func (a *api) loomReport(ctx context.Context, args []string) ([]byte, bool) {

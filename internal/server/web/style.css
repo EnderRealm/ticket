@@ -77,6 +77,8 @@ header { grid-column: 1/-1; background: var(--surface); border-bottom: var(--pan
 #rail { min-height: 0; padding: var(--space-8) var(--space-12); background: var(--surface); border-right: var(--panel-border);
   color: var(--ink-secondary); font-size: var(--type-label); overflow: auto; z-index: var(--layer-rail) }
 #rail nav { display: grid; gap: var(--space-2) }
+#rail .rail-section { font-size: var(--type-meta); color: var(--ink-muted); font-weight: var(--weight-medium);
+  padding: var(--space-10) var(--space-10) var(--space-4) }
 #rail a {
   display: flex; gap: var(--space-10); align-items: center; padding-inline: var(--space-10);
   border-radius: var(--radius-control); min-height: var(--nav-height); color: inherit; font-weight: var(--weight-medium);
@@ -238,7 +240,9 @@ fieldset button { flex: 1 }
 .actions { justify-content: flex-end; flex-wrap: wrap }
 .actions button:not(.primary) { min-height: var(--control-height); padding-inline: var(--space-8) }
 #disconnect { margin-right: auto; color: var(--negative) }
-.search-results { max-height: 55dvh; overflow: auto; margin-top: var(--space-10) }
+.search-results:has(.related, #session-results p) .search-empty { display: none }
+.search-results h3 { margin-block: var(--space-8) }
+.search-results { height: 55dvh; overflow: auto; margin-top: var(--space-10) }
 #toast:not(:has(button)) { pointer-events: none }
 #toast { position: fixed; bottom: var(--space-24); left: 50%; transform: translateX(-50%); z-index: var(--layer-toast);
   background: var(--inverse); color: var(--surface); padding: var(--space-10) var(--space-16); border-radius: var(--radius-control);
@@ -334,6 +338,10 @@ fieldset button { flex: 1 }
   .tabs button { padding: 0 var(--space-4); gap: var(--space-4) }
   .tabs .count { padding: 0 var(--space-4) }
   #rail nav a { min-height: var(--size-touch) }
+  .expanded #rail { width: min(348px, 92vw) }
+  .expanded #rail nav { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .expanded #rail nav a { gap: var(--space-6); padding-inline: var(--space-6) }
+  .expanded #rail .rail-section { grid-column: 1 / -1; padding-block: var(--space-6) 0 }
 }
 @media (max-width: 430px) {
   #stamp > span > span { display: none }

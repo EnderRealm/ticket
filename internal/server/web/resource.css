@@ -51,3 +51,41 @@
 .reviews summary, .evidence summary { cursor: pointer; color: var(--action); padding-block: var(--space-8) }
 .session-link { display: block; font: var(--id-size)/var(--leading-body) var(--font-mono); overflow-wrap: anywhere }
 .search-results a { overflow-wrap: anywhere }
+
+.timeline, .metrics { flex: none; display: grid; gap: var(--space-8); padding: var(--space-12) var(--panel-padding); min-width: 0 }
+.insight-line, .cost-groups {
+  display: flex; align-items: center; gap: var(--space-12); color: var(--ink-secondary); font-size: var(--data-size);
+}
+.insight-line { flex-wrap: wrap; row-gap: var(--space-4) }
+.insight-line strong, .cost-groups b { color: var(--ink) }
+.insight-line button, [data-report] > summary { color: var(--action); cursor: pointer }
+.activity-bars { height: 62px; display: flex; align-items: stretch; gap: var(--space-2) }
+.activity-bars button {
+  flex: 1; display: flex; align-items: stretch; flex-direction: column-reverse; padding: 0; gap: 0;
+  min-width: 0; min-height: 0; justify-content: flex-start; background: var(--surface-quiet); border-radius: var(--radius-detail);
+}
+.activity-bars button:hover, .activity-bars button[aria-pressed=true] { outline: var(--focus-ring); outline-offset: 0 }
+.activity-bars:has([aria-pressed=true]) button[aria-pressed=false]:not(:hover) { opacity: .52 }
+.plot-session { background: var(--plot-blue) }
+.plot-commit { background: var(--plot-positive) }
+.plot-ticket { background: var(--plot-purple) }
+.plot-job { background: var(--plot-warning) }
+.legend span { display: inline-flex; gap: var(--space-6); align-items: center }
+.legend i { display: inline-block; width: var(--space-8); height: var(--space-8); border-radius: var(--radius-detail) }
+.cost-groups { overflow-x: auto; padding: var(--space-4); gap: var(--space-8) }
+.cost-groups > * { flex: none; white-space: nowrap }
+.cost-groups b { font-weight: var(--weight-medium) }
+@media (max-width: 720px), (max-height: 660px) {
+  .timeline, .metrics { padding: var(--space-8); gap: var(--space-6) }
+  .insight-line { font-size: var(--type-meta); gap: var(--space-6) }
+  .activity-bars { height: var(--size-touch) }
+  .legend span { gap: var(--space-2) }
+}
+
+.activity-bars button > span { min-height: 2px }
+.interval-picker { display: inline-flex; gap: var(--space-4); align-items: center; position: relative; color: var(--action) }
+.interval-picker:focus-within { outline: var(--focus-ring) }
+.interval-picker select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer }
+.time-axis { position: relative; font-size: var(--type-meta); color: var(--ink-muted); text-align: right }
+.time-axis span:not(:last-child) { position: absolute; transform: translateX(-50%) }
+.time-axis span:first-child { transform: none }

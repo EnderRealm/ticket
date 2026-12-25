@@ -82,3 +82,20 @@ export async function renderReviews(node,ws,row,{loom,signal}) {
   if (!signal.aborted) node.innerHTML = parts.join('') + (links ?
     '<details><summary>Linked sessions ' + count(related.length) + '</summary>' + links + '</details>' : '')
 }
+
+export function bindReports(panel,ws,loom,signal,runs) {
+  for (const control of panel.querySelectorAll('[data-report]')) {
+    control.ontoggle = async () => {
+      const slot = control.querySelector('div')
+      if (!control.open || slot.textContent) return
+      const run = runs[Number(control.dataset.report)]
+      slot.textContent = 'Reading evidence…'
+      try {
+        const report = await loom.report(run.run_id,run.ticket,signal)
+        if (!signal.aborted) slot.innerHTML = review(ws,report)
+      } catch (err) {
+        if (!signal.aborted) slot.textContent = err.message
+      }
+    }
+  }
+}

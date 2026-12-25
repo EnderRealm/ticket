@@ -1,4 +1,4 @@
-import {duration, review, sessionLink} from './evidence.js'
+import {bindReports, duration, sessionLink} from './evidence.js'
 import {icon} from './icons.js'
 import {executionName, relatedJob, sessionKey} from './loom.js'
 import {resourceTop, ticketReference, when} from './resource.js'
@@ -82,20 +82,7 @@ async function renderSession(panel,ws,r,{mobile,loom,signal}) {
     </div><aside>${delivery(r)}
     <section><h3>Tokens</h3>${r.tokens ? `<p>Input · ${number(r.tokens.input)}</p><p>Output · ${number(r.tokens.output)}</p>
       <p>Cache reads · ${number(r.tokens.cache_read)}</p>` : '<p>Usage unavailable</p>'}</section></aside></div>`
-  for (const control of panel.querySelectorAll('[data-report]')) {
-    control.ontoggle = async () => {
-      const slot = control.querySelector('div')
-      if (!control.open || slot.textContent) return
-      const run = r.runs[Number(control.dataset.report)]
-      slot.textContent = 'Reading evidence…'
-      try {
-        const report = await loom.report(run.run_id,run.ticket,signal)
-        if (!signal.aborted) slot.innerHTML = review(ws,report)
-      } catch (err) {
-        if (!signal.aborted) slot.textContent = err.message
-      }
-    }
-  }
+  bindReports(panel,ws,loom,signal,r.runs)
   const target = panel.querySelector('.tool-usage')
   try {
     const report = await loom.session(r,signal)

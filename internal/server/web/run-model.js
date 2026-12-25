@@ -1,7 +1,12 @@
 import {served} from './shuttle.js'
 
 export const lanes = ['work','review','verify','land']
-export const dollars = amount => amount == null ? '—' : amount.toLocaleString('en-US',{style:'currency',currency:'USD'})
+export function dollars(amount) {
+  if (!Number.isFinite(amount)) return '—'
+  if (amount > 0 && amount < 0.000001) return 'Under $0.000001'
+  return amount.toLocaleString('en-US',{style:'currency',currency:'USD',
+    maximumFractionDigits:amount > 0 && amount < 0.01 ? 6 : 2})
+}
 export const attention = new Set(['waiting','stalled','failed','blocked'])
 
 export function runCost(full) {

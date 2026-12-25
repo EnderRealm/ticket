@@ -233,6 +233,12 @@ have the same read access. Project selection scopes the view in the browser.
 | `/api/loom/sessions` | `{"projects":["ticket","loom"]}` with at least one project |
 | `/api/loom/session-report` | `{"agent":"codex-cli","session":"<session_id>"}` |
 | `/api/loom/run-report` | `{"run":"<worker_run_id>"}` from a Shuttle segment |
+| `/api/loom/cost-report` | `{"projects":["ticket","loom"]}` with optional `since` and `until` |
+
+The cost report includes only invocations with a qualified ticket in the
+requested projects. A row covers the worker and any reported subagent cost.
+Several run IDs can belong to one invocation. Reports from those IDs supply
+evidence and never add a second charge to that row.
 
 The first two accept optional `since`, `until` and `cursor`. Each page holds
 up to 1,000 records. Repeat the same selection with `next_cursor` until null.

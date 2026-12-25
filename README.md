@@ -807,6 +807,21 @@ selected projects. A last event is a timestamp, and the outcome is what the
 associated run reported. Review attempts without a confirmed transcript
 remain visible. Refresh to reread the reports.
 
+**Activity** combines the latest Ticket timestamps with available Shuttle jobs,
+Loom sessions and commits. Choose the last 24 hours, 7 days or 30 days. Select a
+bar or use the date range to inspect an interval. Sessions can overlap multiple
+bars. The list counts each matching session once. An event at the start belongs
+to the interval and one starting at the end belongs to the next interval.
+
+**Metrics** groups matching attempts by agent, then project. Job history uses
+the same totals as Runs and project cards. A job with multiple backends stays
+together under Multiple agents. The detail shows its individual stage attempts.
+Loom /work counts invocations with qualified tickets, including their subagents.
+It can cover the same work as job history, so select one source at a time.
+Time is summed stage processing for jobs and invocation to commit for Loom.
+Costs and times with incomplete coverage carry a separate count. A zero is
+a measured value. The time filter uses the start of a job or invocation.
+
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list
 or hide them. A ticket shows its criteria, history, parent, members, links and blocking
