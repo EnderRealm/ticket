@@ -740,6 +740,11 @@ Drag cards or rail entries to reorder them within or between named groups. The h
 also opens move, size and archive controls. Restore an archived project in **Manage
 projects** and pin it to select it again. These choices stay in this browser.
 
+Choose **New ticket** to file a backlog item in a selected project or Root. The pencil
+in ticket details opens the editor. Review competing changes before saving a merged
+draft. **Keep in backlog** and **Acknowledge** dismiss the current revision from this
+browser's Inbox. **Mark ready** updates the ticket. It does not start a run.
+
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list
 or hide them. A ticket shows its criteria, history, parent, members, links and blocking

@@ -1,0 +1,50 @@
+#new-ticket { margin-left: var(--space-4); width: auto }
+#new-ticket:disabled { display: none }
+@media (max-width: 1160px) {
+  #new-ticket span { display: none }
+  #new-ticket { width: var(--control-height); padding: 0 }
+}
+@media (max-width: 390px) {
+  header button { width: var(--size-compact) }
+  .brand { font-size: var(--type-card) }
+  .brandbar { padding-left: var(--space-8) }
+  .brandbar, .brand { gap: var(--space-4) }
+}
+@media (max-width: 340px) {
+  .brand svg { display: none }
+}
+dialog:has(#editor) { width: min(700px, 96vw); padding-bottom: 0 }
+dialog[open]:has(#editor) { display: flex; flex-direction: column; overflow: hidden }
+#editor { min-height: 0; display: flex; flex-direction: column; gap: 0 }
+.editor-body { min-height: 0; display: grid; gap: var(--space-14); overflow: auto; padding: var(--space-4) var(--space-6) var(--space-14) }
+dialog[data-saving] [data-action=close] { opacity: .5; pointer-events: none }
+.input-form, .input-form label, #reconcile:not(:empty) { display: grid; gap: var(--space-14) }
+.input-form label, .input-form legend { gap: var(--space-6); font-size: var(--type-label); font-weight: var(--weight-medium) }
+.input-form input:not([type=radio]), .input-form textarea, .input-form select {
+  width: 100%; min-width: 0; border: var(--panel-border); border-radius: var(--control-radius); background: var(--surface);
+  color: var(--ink); padding: var(--space-8) var(--space-10); line-height: var(--leading-body); font-size: var(--type-body);
+  font-weight: var(--weight-regular); height: auto;
+}
+.input-form textarea { resize: vertical }
+.input-form .actions { flex: none; background: var(--surface); border-top: var(--row-divider);
+  padding-block: var(--space-14); z-index: var(--layer-sticky) }
+.input-form .actions, .decision-actions, .dep-list, .dep-pick, .dep-list > div { display: flex; align-items: center; gap: var(--space-8) }
+.input-form .warning, #reconcile { scroll-margin: var(--space-8) 0 }
+.input-form .warning { white-space: pre-wrap }
+#reconcile:empty { display: none }
+#reconcile label { display: flex; align-items: center }
+#reconcile fieldset { border-top: var(--row-divider); padding-block: var(--space-8) }
+#reconcile .prose { max-height: 20vh; overflow: auto; padding: var(--space-8); border-radius: var(--control-radius); background: var(--surface-quiet) }
+.editor-fields { grid-template-columns: 2fr 1fr 1fr; gap: var(--space-14) }
+.editor-fields label { min-width: 0 }
+.editor-fields .full { grid-column: 1/-1 }
+.editor-fields:disabled { opacity: .6 }
+.dep-list, .decision-actions { flex-wrap: wrap }
+.dep-list, .dep-pick { margin-top: var(--space-6) }
+.dep-list > div { padding-left: var(--space-8); border-radius: var(--radius-chip); background: var(--surface-muted); min-width: 0 }
+.dep-list .square { width: var(--size-mini); height: var(--size-mini) }
+.decision-actions { margin-top: var(--space-14) }
+@media (max-width: 520px) {
+  .editor-fields { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .editor-fields label:has([name=project]) { grid-column: 1/-1 }
+}

@@ -1082,6 +1082,7 @@ func registerShow(server *mcp.Server, store ticket.Store) {
 }
 
 type createArgs struct {
+	Deps        []string          `json:"deps,omitempty" jsonschema:"complete list of dependency ticket IDs, bare in this namespace or fully qualified. Omitting preserves existing edges and an empty array clears them"`
 	Title       string            `json:"title" jsonschema:"ticket title"`
 	Description string            `json:"description,omitempty" jsonschema:"description text"`
 	Design      string            `json:"design,omitempty" jsonschema:"design notes"`
@@ -1156,6 +1157,11 @@ func registerCreate(server *mcp.Server, store ticket.Store, defaultProject strin
 		}
 
 		if r := dst.qualify(t, store, args.Project, defaultProject); r != nil {
+			return r, nil, nil
+		}
+
+		if err := replaceDeps(dst.store, t, args.Deps); err != nil {
+			r, _ := errResult("%v", err)
 			return r, nil, nil
 		}
 
@@ -1408,7 +1414,36 @@ func (d *destination) settle(t *ticket.Ticket) {
 	}
 }
 
+// Apply dependency changes to the same versioned ticket as the field edit.
+// Removing only deleted edges preserves the annotations of surviving edges.
+func replaceDeps(store ticket.Store, t *ticket.Ticket, refs []string) error {
+	if refs == nil {
+		return nil
+	}
+	ns, _ := ticket.ParseNamespacedID(t.ID)
+	keep := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		id := ticket.QualifyRef(ns, ref)
+		dep, err := store.Get(id)
+		if err != nil || dep.ID != id {
+			return fmt.Errorf("dependency %q must name an existing ticket by exact ID", ref)
+		}
+		if err := ticket.AddDep(t, id); err != nil {
+			return err
+		}
+		keep[id] = true
+	}
+	for _, ref := range append([]string(nil), t.Deps...) {
+		if !keep[ticket.QualifyRef(ns, ref)] {
+			ticket.RemoveDep(t, ref)
+		}
+	}
+	return nil
+}
+
 type editArgs struct {
+	Deps        []string          `json:"deps,omitempty" jsonschema:"complete list of dependency ticket IDs, bare in this namespace or fully qualified. Omitting preserves existing edges and an empty array clears them"`
+	ClearFields []string          `json:"clear_fields,omitempty" jsonschema:"fields to erase explicitly: tags, description, design or acceptance"`
 	ID          string            `json:"id" jsonschema:"ticket ID"`
 	Title       string            `json:"title,omitempty" jsonschema:"new title"`
 	Status      string            `json:"status,omitempty" jsonschema:"status: backlog, ready, open, testing (landed, waiting on a person's test), done, closed. An epic's status is derived from its children; the only one that can be set on an epic is closed, which closes its children too"`
@@ -1436,6 +1471,24 @@ type editArgs struct {
 	Precondition string   `json:"precondition,omitempty" jsonschema:"the opaque precondition ticket_show reported for the state this edit was decided on; the edit is refused with the precondition conflict: prefix once the ticket has changed. Omit to make no claim about the state"`
 }
 
+func (args editArgs) clear(t *ticket.Ticket) error {
+	for _, field := range args.ClearFields {
+		switch field {
+		case "tags":
+			t.Tags = nil
+		case "description":
+			t.Body = ticket.UpdateSection(t.Body, "", "")
+		case "design":
+			t.Body = ticket.UpdateSection(t.Body, "Design", "")
+		case "acceptance":
+			t.Body = ticket.UpdateSection(t.Body, "Acceptance Criteria", "")
+		default:
+			return fmt.Errorf("cannot clear field %q", field)
+		}
+	}
+	return nil
+}
+
 func registerEdit(server *mcp.Server, store ticket.Store) {
 	addFlexTool(server, &mcp.Tool{
 		Name:        "ticket_edit",
@@ -1461,6 +1514,15 @@ func registerEdit(server *mcp.Server, store ticket.Store) {
 		// after this Get is the store's version check's to refuse.
 		if args.Precondition != "" && args.Precondition != t.Precondition() {
 			r, _ := errResult("%sedit %s: %v. Re-read it and decide the edit again", PreconditionConflictPrefix, t.ID, ticket.ErrConflict)
+			return r, nil, nil
+		}
+
+		if err := args.clear(t); err != nil {
+			r, _ := errResult("%v", err)
+			return r, nil, nil
+		}
+		if err := replaceDeps(store, t, args.Deps); err != nil {
+			r, _ := errResult("%v", err)
 			return r, nil, nil
 		}
 

@@ -1,7 +1,7 @@
 import {directory, matchesStatus} from './directory.js'
 import {projectName, terminal} from './ui.js'
 
-export function workspace(data, {asOf = Date.now(), layout: saved, selected, later: deferred} = {}) {
+export function workspace(data, {asOf = Date.now(), layout: saved, selected, later: deferred, groomed = new Set()} = {}) {
   if (!data?.snapshot || !Array.isArray(data.namespaces) || !Array.isArray(data.tickets) ||
       typeof data.complete !== 'boolean') {
     throw new Error('This server did not return a Weaver dashboard.')
@@ -33,9 +33,10 @@ export function workspace(data, {asOf = Date.now(), layout: saved, selected, lat
              ticket.workflow_kind !== 'generic' && !ticket.claim?.live) kind = 'grooming'
     if (!kind) continue
     const key = [kind, ticket.id, ticket.revision].join('|')
+    if (kind === 'grooming' && groomed.has(key)) continue
     decisions.push({...ticket, kind, key, later: later.has(key)})
   }
-  return {data, asOf, layout, records, selection, projects, groups, tickets, decisions, later}
+  return {data, asOf, layout, records, selection, projects, groups, tickets, decisions, later, groomed}
 }
 
 export const initialFilters = page => ({

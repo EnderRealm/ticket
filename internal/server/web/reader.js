@@ -78,6 +78,7 @@ export function detail(ws, t, record, mobile = false) {
     <div class="prose">${format(value.trim())}</div></section>` : ''
   const controls = `<div class="reader-top">
     ${mobile ? button('dismiss', 'Back to ticket list', 'left') : ''}${idButton(t.id)}
+    ${record && t.revision && record.precondition === t.revision ? button('edit-ticket', 'Edit ticket', 'edit', t.id) : ''}
     ${button('url', 'Copy ticket link', 'link', t.id)}${mobile ? '' : button('dismiss', 'Hide details', 'close')}</div>`
   const info = `<h2>${format(t.title)}</h2>
     <div class="metadata">${badge(t.status)}${t.blocked ? badge('blocked') : t.frontier ? badge('frontier','On frontier') : ''}
@@ -87,9 +88,14 @@ export function detail(ws, t, record, mobile = false) {
     return controls + `<div class="warning">This ticket changed after the list loaded.
       <button data-action="retry">Refresh</button></div>`
   }
+  const pending = ws.decisions?.find(item => item.id === t.id && item.kind === 'grooming')
+  const grooming = !pending ? '' : `<div class="decision-actions">
+    <button class="secondary" data-action="groom" data-value="${escape(pending.key)}">${t.status === 'ready' ? 'Acknowledge' : 'Keep in backlog'}</button>
+    ${t.status === 'backlog' ? `<button class="primary" data-action="ready" data-value="${escape(t.id)}">Mark ready</button>` : ''}
+  </div>`
   const links = related(ws, t)
   return controls + `<div class="reader-grid"><div>
-    ${info}
+    ${info}${grooming}
     ${section('Question', record.question)}
     ${section('Waiting on', record.waiting_on)}
     ${record.description ? `<section class="prose">${format(record.description.trim())}</section>` : ''}

@@ -32,6 +32,52 @@ func TestWeaverShell(t *testing.T) {
 	}
 }
 
+func TestWeaverGuardedEdit(t *testing.T) {
+	root, ms := fixture(t)
+	srv := start(t, root, ms)
+	record := mustPost(t, srv.url, clientToken, "ticket_create", map[string]any{
+		"project": "_root", "title": "Decide which steps need an operator",
+		"tags": "planning", "parent": "warp/e-0005", "deps": []string{"loom/l-0003"},
+		"description": "First draft", "design": "Plan A", "acceptance": "- Decide",
+	})
+	id := record["id"].(string)
+	show := func() map[string]any {
+		return mustPost(t, srv.url, ownerToken, "ticket_show", map[string]any{"id": id})
+	}
+	first := show()
+	if !strings.HasPrefix(id, "_root/") || len(first["deps"].([]any)) != 1 {
+		t.Fatalf("create lost scope or deps: %v", first)
+	}
+	for _, bad := range []map[string]any{{"deps": []string{"loom/l-000"}}, {"deps": []string{id}}, {"parent": "loom/l-0003"}, {"clear_fields": []string{"status"}}} {
+		bad["title"], bad["id"], bad["precondition"] = "Rejected", id, first["precondition"]
+		status, _ := apiPost(t, srv.url, clientToken, "ticket_edit", bad)
+		if status == 200 || show()["precondition"] != first["precondition"] {
+			t.Fatalf("edit should be refused intact: %v", bad)
+		}
+	}
+	mustPost(t, srv.url, ownerToken, "ticket_dep", map[string]any{"id": id, "dep_id": "loom/l-0003", "action": "add", "cargo": "Data model"})
+	edit := map[string]any{"id": id, "precondition": first["precondition"], "title": "Final decision", "priority": 0,
+		"clear_fields": []string{"tags", "design", "acceptance", "description"}, "parent": "", "deps": []string{"loom/l-0003", "warp/w-0002"}}
+	code, body := apiPost(t, srv.url, clientToken, "ticket_edit", edit)
+	wantError(t, "competing update", code, body, http.StatusConflict, kindPreconditionConflict)
+	edit["precondition"] = show()["precondition"]
+	mustPost(t, srv.url, clientToken, "ticket_edit", edit)
+	latest := show()
+	for _, key := range []string{"description", "design", "tags", "acceptance_criteria", "parent"} {
+		if _, ok := latest[key]; ok {
+			t.Errorf("%s was not cleared: %v", key, latest[key])
+		}
+	}
+	if latest["title"] != edit["title"] || len(latest["deps"].([]any)) != 2 || latest["dep_cargo"].(map[string]any)["loom/l-0003"] != "Data model" {
+		t.Fatalf("unexpected result: %v", latest)
+	}
+	mustPost(t, srv.url, clientToken, "ticket_edit", map[string]any{"id": id, "precondition": latest["precondition"], "deps": []string{}, "status": "ready"})
+	ready := show()
+	if len(ready["deps"].([]any)) != 0 || ready["dep_cargo"] != nil || ready["status"] != "ready" {
+		t.Fatalf("unexpected ready ticket: %v", ready)
+	}
+}
+
 func TestWeaverDashboard(t *testing.T) {
 	root, ms := fixture(t)
 	if err := ms.Create(mk("loom/finished-1000", ticket.TypeFeature, ticket.StatusDone, "")); err != nil {

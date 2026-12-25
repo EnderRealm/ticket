@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Weaver can create and edit tickets, review conflicting changes and groom backlog items. `ticket_create` and `ticket_edit` accept a complete dependency list. An edit can clear fields explicitly in the same guarded write.
 - Weaver's ticket explorer supports keyboard navigation, linked history and relationships, and a separate ID column on wide screens. Opening related tickets preserves the previous list and scroll position for Back. The dashboard now includes revisions for finished tickets too.
 - Weaver project cards show readiness, ticket counts, seven-day velocity, epic progress and frontier links. The grid and rail share named groups, drag ordering and browser-local selection, sizing and archiving.
 - `tk server` serves Weaver at `/` with a ticket Inbox, selected projects, search, linked ticket details and light and dark themes. The authenticated `GET /api/dashboard` returns ticket summaries, frontier and blocker state, and manual check counts from one snapshot.

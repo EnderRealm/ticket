@@ -1,10 +1,11 @@
 import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
+import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
 import {filtered, initialFilters, matches, workspace} from './model.js'
 import {projects, projectControls} from './projects.js'
 import {detail} from './reader.js'
 import {settings} from './settings.js'
-import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, stamp, ticketLink, title} from './ui.js'
+import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, stamp, ticketLink, title, toast} from './ui.js'
 import * as views from './views.js'
 
 const content = $('#page')
@@ -25,6 +26,7 @@ let lastData
 $('#toggle').innerHTML = icon('rail', 18)
 $('#search').innerHTML = icon('search') + '<span>Search workspace</span><kbd>/</kbd>'
 $('#refresh').innerHTML = icon('refresh', 18)
+$('#new-ticket').innerHTML = icon('plus') + '<span>New ticket</span>'
 $('#settings').innerHTML = icon('settings', 20)
 
 function updateRail(expanded) {
@@ -103,6 +105,8 @@ function route(view = history.state) {
 
 function header() {
   $('#search').disabled = !ws
+  $('#new-ticket').disabled = !ws?.projects.length
+  $('#new-ticket').toggleAttribute('inert', loading)
   $('#refresh').disabled = loading || !connected()
   $('#refresh').classList.toggle('loading', loading)
   $('#stamp').innerHTML = ws ? `<b title="tk ${escape(ws.data.version)}">tk ${escape(ws.data.version)}</b>
@@ -128,7 +132,8 @@ async function refresh() {
     const data = await request('dashboard', undefined, current.signal)
     if (current !== refreshing) return
     ws = workspace(data, {
-      layout: readLocal('directory', null), selected: readLocal('selected', null), later: readLocal('later', [])
+      layout: readLocal('directory', null), selected: readLocal('selected', null), later: readLocal('later', []),
+      groomed: new Set(readLocal('groomed', []))
     })
     updated = new Date()
   } catch (err) {
@@ -283,6 +288,51 @@ async function readTicket(ticket) {
   }
 }
 
+async function savedTicket(result) {
+  const warnings = Object.entries(result).filter(([key, value]) => key.endsWith('_warning') && value).map(([,v]) => v)
+  const hash = ticketLink(result.id)
+  if (location.hash !== hash) {
+    rememberView()
+    history.pushState(null, '', hash)
+  }
+  if (dock === 'hidden') dock = 'right'
+  await refresh()
+  if (page !== 'tickets' || focusID !== result.id) route(null)
+  toast(warnings[0] || (error ? 'Saved. Refresh to see the latest ticket.' : 'Ticket saved'))
+}
+
+function reviewDecision(value) {
+  const item = ws.decisions.find(t => t.key === value && t.kind === 'grooming')
+  if (!item) return
+  const toggle = () => {
+    if (ws.groomed.has(value)) ws.groomed.delete(value)
+    else ws.groomed.add(value)
+    saveLocal('groomed', [...ws.groomed])
+    ws = workspace(ws.data, ws)
+    const view = viewState()
+    render()
+    restoreScroll(view)
+  }
+  toggle()
+  toast(item.status === 'backlog' ? 'Kept in backlog' : 'Revision acknowledged', toggle)
+}
+
+async function markReady(id, control) {
+  const t = ws.records.get(id)
+  if (!t?.revision || t.status !== 'backlog') return
+  control.disabled = true
+  try {
+    const result = await request('ticket_edit', {id, precondition: t.revision, status: 'ready'})
+    await savedTicket(result)
+  } catch (err) {
+    if (err.kind === 'unauthenticated') return resetConnection(err)
+    if (err.kind === 'precondition_conflict') await refresh()
+    toast(err.message)
+  } finally {
+    control.disabled = false
+  }
+}
+
 function search() {
   if (!ws || dialog.open) return
   modal('Search workspace', `<input id="workspace-search" type="search" aria-label="Search workspace" placeholder="Ticket title, project or ID" autocomplete="off">
@@ -380,7 +430,7 @@ const projectAction = projectControls(() => ws, layout => {
   const view = viewState()
   const railTop = $('#rail').scrollTop
   saveLocal('directory', layout)
-  ws = workspace(ws.data, {asOf: ws.asOf, layout, later: ws.later})
+  ws = workspace(ws.data, {asOf: ws.asOf, layout, later: ws.later, groomed: ws.groomed})
   for (const f of Object.values(filters)) {
     if (f.project && !ws.projects.includes(f.project)) f.project = ''
   }
@@ -408,8 +458,13 @@ function handle(action, value, control) {
   if (action.startsWith('project-')) return projectAction(action, value, control)
   const f = filters[page]
   switch (action) {
+    case 'edit-ticket':
+      if (loaded?.record.id === value) editTicket(ws, loaded.record, '', savedTicket)
+      break
+    case 'groom': reviewDecision(value); break
+    case 'ready': markReady(value, control); break
     case 'settings': settings(resetConnection); break
-    case 'close': dialog.close(); break
+    case 'close': if (!dialog.dataset.saving) dialog.close(); break
     case 'retry': refresh(); break
     case 'copy': copy(value); break
     case 'url': copy(new URL(ticketLink(value), location.href).href); break
@@ -499,11 +554,13 @@ document.addEventListener('keydown', event => {
 
 $('#toggle').onclick = () => updateRail($('#toggle').getAttribute('aria-expanded') !== 'true')
 $('#shade').onclick = () => updateRail(false)
+$('#new-ticket').onclick = () => editTicket(ws, null, filters[page]?.project || ws.projects[0], savedTicket)
 $('#settings').onclick = () => settings(resetConnection)
 $('#refresh').onclick = refresh
 $('#search').onclick = search
+dialog.oncancel = event => { if (dialog.dataset.saving) event.preventDefault() }
 dialog.onclick = event => {
-  if (event.target !== dialog) return
+  if (dialog.dataset.saving || event.target !== dialog) return
   const rect = dialog.getBoundingClientRect()
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close()
 }

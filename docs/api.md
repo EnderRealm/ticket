@@ -175,6 +175,15 @@ are omitted.
 Use `POST /api/ticket_show` with the qualified ID for text, notes and the current
 write precondition. A partial view can still contain usable records.
 
+`ticket_create` and `ticket_edit` accept an optional `deps` array of exact ticket
+IDs. A bare dependency belongs to the ticket's namespace. The array replaces the
+set in the same write, preserving annotations on retained edges. An omitted array
+leaves edges alone and an empty array removes all of them. Use `clear_fields` on
+`ticket_edit` to erase any of `description`, `design`, `acceptance` and `tags`
+before applying supplied values. To clear a parent, pass `parent: ""`. Supply the
+`precondition` from the read that informed the edit. A conflict requires another
+read and a fresh decision.
+
 ### `GET /api/status`
 
 The current revision, who is asking, and the machine's sync and journal loops.
