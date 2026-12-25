@@ -185,6 +185,22 @@ before applying supplied values. To clear a parent, pass `parent: ""`. Supply th
 `precondition` from the read that informed the edit. A conflict requires another
 read and a fresh decision.
 
+### Weaver Shuttle reads
+
+When `--shuttle-url` is supplied, the dashboard includes `shuttle_origin`.
+Authenticated `GET /api/shuttle/service`, `runs`, `queue` and `questions` under
+that prefix return the corresponding `weft-service/v2` envelopes. Only
+`runs` accepts a query, `before=<run_id>` for the next page. Each request uses
+the normal Ticket authorization and separate `X-Weaver-Shuttle-Origin` and
+`X-Weaver-Shuttle-Token` headers. Follow-up reads name the discovered host
+in `X-Weaver-Shuttle-Host`. The server sends only the latter service's
+bearer credential to the configured origin and does not follow redirects.
+
+Disabled adapters return `not_served`. A changed origin or host returns
+`shuttle_changed`. A rejected provider credential returns `shuttle_token`,
+leaving the Ticket connection usable. Other v2 errors carry their code
+prefixed by `shuttle_`. The service never treats a failed read as an empty list.
+
 ### `GET /api/status`
 
 The current revision, who is asking, and the machine's sync and journal loops.

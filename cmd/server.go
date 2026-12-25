@@ -62,6 +62,7 @@ var serverCmd = &cobra.Command{
 		cmd.SilenceUsage = true
 		addr, _ := cmd.Flags().GetString("listen")
 		clientsPath, _ := cmd.Flags().GetString("clients")
+		shuttleURL, _ := cmd.Flags().GetString("shuttle-url")
 		clients, err := server.LoadClients(clientsPath)
 		if err != nil {
 			return err
@@ -76,13 +77,14 @@ var serverCmd = &cobra.Command{
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return runServer(ctx, store, root, clients, ln)
+		return runServer(ctx, store, root, clients, ln, server.WithShuttle(shuttleURL))
 	},
 }
 
 func init() {
 	serverCmd.Flags().String("listen", "", "loopback address to serve on, e.g. 127.0.0.1:7600 (required)")
 	serverCmd.Flags().String("clients", "", "clients file naming every caller by token hash, mode 0600 (required)")
+	serverCmd.Flags().String("shuttle-url", "", "enable Weaver Shuttle v2 at this HTTP(S) origin, using a separate token from Settings")
 	serverCmd.MarkFlagRequired("listen")
 	serverCmd.MarkFlagRequired("clients")
 	rootCmd.AddCommand(serverCmd)
@@ -92,7 +94,7 @@ func init() {
 // loop beside it for the server's lifetime rather than any client's, and
 // returns once both have stopped, or maintenanceStopTimeout after the server
 // has, so the lock is free for another process.
-func runServer(ctx context.Context, store *ticket.MultiStore, root string, clients *server.Clients, ln net.Listener) error {
+func runServer(ctx context.Context, store *ticket.MultiStore, root string, clients *server.Clients, ln net.Listener, options ...server.Option) error {
 	m, err := startMaintenance(ctx, "server", syncInterval())
 	if err != nil {
 		ln.Close()
@@ -102,7 +104,7 @@ func runServer(ctx context.Context, store *ticket.MultiStore, root string, clien
 	if m != nil {
 		status = m.Status
 	}
-	err = server.Serve(ctx, ticket.NewLive(store), root, clients, ln, status, version())
+	err = server.Serve(ctx, ticket.NewLive(store), root, clients, ln, status, version(), options...)
 	if m != nil {
 		m.stop()
 	}

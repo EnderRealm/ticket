@@ -41,8 +41,8 @@ export function connected() {
   return token !== ''
 }
 
-export async function request(operation, body, signal) {
-  const headers = {Authorization: 'Bearer ' + token}
+export async function request(operation, body, signal, extraHeaders = {}) {
+  const headers = {...extraHeaders, Authorization: 'Bearer ' + token}
   if (body) headers['Content-Type'] = 'application/json'
   const signals = [connection.signal, AbortSignal.timeout(30000)]
   if (signal) signals.push(signal)

@@ -23,12 +23,13 @@ func registerWeb(mux *http.ServeMux) {
 }
 
 type dashboardJSON struct {
-	Version     string         `json:"version"`
-	Snapshot    string         `json:"snapshot"`
-	Complete    bool           `json:"complete"`
-	Namespaces  []string       `json:"namespaces"`
-	Diagnostics []string       `json:"diagnostics,omitempty"`
-	Tickets     []dashboardRow `json:"tickets"`
+	ShuttleOrigin string         `json:"shuttle_origin,omitempty"`
+	Version       string         `json:"version"`
+	Snapshot      string         `json:"snapshot"`
+	Complete      bool           `json:"complete"`
+	Namespaces    []string       `json:"namespaces"`
+	Diagnostics   []string       `json:"diagnostics,omitempty"`
+	Tickets       []dashboardRow `json:"tickets"`
 }
 
 // Keep derived fields outside the summary. Ticket extra fields share the
@@ -57,7 +58,8 @@ func (a *api) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := dashboardJSON{
-		Version: a.version, Snapshot: snap.Revision(), Complete: snap.Complete,
+		ShuttleOrigin: a.shuttleOrigin,
+		Version:       a.version, Snapshot: snap.Revision(), Complete: snap.Complete,
 		Namespaces: nonNil(snap.Namespaces()), Diagnostics: snap.Diagnostics(),
 		Tickets: make([]dashboardRow, 0, len(snap.Tickets)),
 	}

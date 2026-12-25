@@ -181,7 +181,7 @@ Setup, Server & Journal:
   status                 System status and project overview
   sync                   Sync ticket changes to git
   serve                  Start MCP server on stdio
-  server                 Serve Weaver at / and the live graph on /api and /mcp
+  server                 Serve Weaver, /api and /mcp [--shuttle-url <origin>]
   activate               Activate Root and cross-project parents
   watch start|stop|status|logs   Background git commit watcher
   recompute              Rebuild commit journal from git history
@@ -768,6 +768,14 @@ one editable comment, saved with its order and edit time in this browser for
 this server. Comments never become ticket notes. Filtering or hiding a project
 keeps saved entries in place. Drag the grip or use Move up and Move down to
 adopt the displayed order for matching entries. Removal offers Undo.
+
+Enable Shuttle only on a Ticket server that should offer it, by adding
+`--shuttle-url https://shuttle.example` to `tk server`. The value is the
+Shuttle HTTP(S) origin without a path. Connect to Ticket first, then open
+Settings to enter a separate Shuttle bearer token. It stays in the tab.
+Settings reports the host, version, capabilities, last read and any partial
+results. Refresh reloads discovery and the paginated history, questions and
+queue. Disconnect Shuttle to keep using Ticket alone.
 
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list

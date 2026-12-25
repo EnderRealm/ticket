@@ -136,12 +136,13 @@ func (h *hub) wake() {
 // so a response is the tool's own and a write is attributed to the caller the
 // way every MCP write is attributed to its client.
 type api struct {
-	version string
-	live    *ticket.Live
-	root    string
-	server  *ticketmcp.Server
-	tools   map[string]bool
-	hub     hub
+	shuttleOrigin string
+	version       string
+	live          *ticket.Live
+	root          string
+	server        *ticketmcp.Server
+	tools         map[string]bool
+	hub           hub
 	// maintenance reports the machine's sync and journal loops; nil reports
 	// none.
 	maintenance func() MaintenanceStatus
@@ -232,6 +233,7 @@ func (a *api) session(name string) (*mcp.ClientSession, error) {
 
 func (a *api) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/dashboard", a.dashboard)
+	mux.HandleFunc("GET /api/shuttle/{resource...}", a.shuttle)
 	mux.HandleFunc("GET /api/status", a.status)
 	mux.HandleFunc("GET /api/graph", a.graph)
 	mux.HandleFunc("GET /api/audit", a.audit)

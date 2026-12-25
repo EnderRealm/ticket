@@ -8,9 +8,11 @@ import {projects, projectControls} from './projects.js'
 import {detail} from './reader.js'
 import {scratchControls, scratchList} from './scratch.js'
 import {settings} from './settings.js'
+import {scopeShuttle, Shuttle} from './shuttle.js'
 import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, rowLink, stamp, ticketLink, title, toast} from './ui.js'
 import * as views from './views.js'
 
+const shuttle = new Shuttle(request)
 const content = $('#page')
 const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
@@ -131,6 +133,8 @@ function header() {
   $('#notice').innerHTML = [
     error && ws ? `<div class="warning">${icon('alert')}${escape(error.message)} Showing the last successful read.
       <button data-action="retry">Retry</button></div>` : '',
+    ws?.shuttle?.issues.length ? `<div class="warning">${icon('alert')}Shuttle ${escape(ws.shuttle.state)} · ${escape(ws.shuttle.issues[0])}
+      <button data-action="settings">Settings</button><button data-action="retry">Retry</button></div>` : '',
     ws && !ws.data.complete ? `<details class="warning"><summary>Partial data · Some tickets could not be read</summary>
       ${(ws.data.diagnostics || []).map(d => `<p>${escape(d)}</p>`).join('')}</details>` : ''
   ].join('')
@@ -152,6 +156,7 @@ async function refresh(force = false) {
       scratch: readLocal('scratch', []), groomed: new Set(readLocal('groomed', []))
     })
     updated = new Date()
+    refreshShuttle()
   } catch (err) {
     if (err.name === 'AbortError' || current !== refreshing) return
     error = err
@@ -165,7 +170,32 @@ async function refresh(force = false) {
   }
 }
 
+async function refreshShuttle() {
+  if (!ws) return
+  const graph = ws.data
+  const pending = shuttle.refresh(graph.shuttle_origin)
+  const attempted = shuttle.data
+  ws.shuttle = scopeShuttle(attempted, ws.selection)
+  try {
+    await pending
+  } catch (err) {
+    if (ws?.data === graph && err.kind === 'unauthenticated') resetConnection(err)
+    return
+  }
+  if (ws?.data !== graph || (attempted !== shuttle.data && shuttle.data.state === 'loading')) return
+  ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
+  header()
+}
+
+function openSettings() {
+  settings(resetConnection, shuttle, (origin, token) => {
+    shuttle.configure(origin, token)
+    refreshShuttle()
+  })
+}
+
 function resetConnection(reason) {
+  shuttle.configure()
   if (reason) {
     connect('')
     if (dialog.open) dialog.close()
@@ -373,6 +403,7 @@ function reviewDecision(value) {
     else ws.groomed.add(value)
     saveLocal('groomed', [...ws.groomed])
     ws = workspace(ws.data, ws)
+    ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
     const view = viewState()
     render()
     restoreScroll(view)
@@ -530,6 +561,7 @@ const projectAction = projectControls(() => ws, layout => {
   const railTop = $('#rail').scrollTop
   saveLocal('directory', layout)
   ws = workspace(ws.data, {...ws, layout})
+  ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
   for (const f of Object.values(filters)) {
     if (f.project && !ws.projects.includes(f.project)) f.project = ''
   }
@@ -580,7 +612,7 @@ function handle(action, value, control) {
       break
     case 'groom': reviewDecision(value); break
     case 'ready': markReady(value, control); break
-    case 'settings': settings(resetConnection); break
+    case 'settings': openSettings(); break
     case 'close': if (!dialog.dataset.saving) dialog.close(); break
     case 'retry': refresh(); break
     case 'copy': copy(value); break
@@ -599,6 +631,7 @@ function handle(action, value, control) {
       else ws.later.add(value)
       saveLocal('later', Array.from(ws.later))
       ws = workspace(ws.data, ws)
+      ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
       results()
       break
     }
@@ -674,7 +707,7 @@ document.addEventListener('keydown', event => {
 $('#toggle').onclick = () => updateRail($('#toggle').getAttribute('aria-expanded') !== 'true')
 $('#shade').onclick = () => updateRail(false)
 $('#new-ticket').onclick = () => editTicket(ws, null, filters[page]?.project || ws.projects[0], savedTicket)
-$('#settings').onclick = () => settings(resetConnection)
+$('#settings').onclick = openSettings
 $('#refresh').onclick = () => refresh()
 $('#search').onclick = search
 dialog.oncancel = event => { if (dialog.dataset.saving) event.preventDefault() }

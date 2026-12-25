@@ -385,3 +385,8 @@ fieldset button { flex: 1 }
   [data-action="pad-add"] { padding-inline: var(--space-6) }
   [data-action="pad-add"] .icon { display: none }
 }
+
+#shuttle-connection { min-width: 0; overflow-wrap: anywhere }
+#shuttle-connection details { margin-block: var(--space-10); font-size: var(--data-size) }
+#shuttle-connection ul { max-height: 18vh; overflow: auto; padding-left: var(--space-18) }
+#forget-shuttle { min-height: var(--control-height); color: var(--negative) }

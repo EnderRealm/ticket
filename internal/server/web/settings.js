@@ -1,12 +1,13 @@
 import {icon} from './icons.js'
 import {connect, connected, origin, readPreference, remember, server} from './client.js'
+import {shuttleSettings} from './shuttle.js'
 import {$, button, escape, modal} from './ui.js'
 
 const root = document.documentElement
 const savedTheme = () => readPreference('theme', 'light') === 'dark' ? 'dark' : 'light'
 root.dataset.theme = savedTheme()
 
-export function settings(onChange) {
+export function settings(onChange, shuttle, onShuttle) {
   const address = connected() ? server : readPreference('server', server)
   const dialog = modal('Settings', `<form id="preferences">
     <fieldset><legend>Appearance</legend>
@@ -21,6 +22,7 @@ export function settings(onChange) {
         ${button('reveal', 'Show token', 'eye')}</div>
       <p>The token stays in this tab until you reload or disconnect.</p>
     </div>
+    ${connected() ? shuttleSettings(shuttle) : ''}
     <p id="new-server" hidden>Weaver will open at this address. Enter its token there.</p>
     <div class="actions">${connected() ? '<button type="button" id="disconnect">Disconnect</button>' : ''}
       <button type="button" data-action="close">Cancel</button>
@@ -29,6 +31,12 @@ export function settings(onChange) {
   const form = $('#preferences')
   const url = form.elements.server
   const token = $('#token')
+  const shuttleToken = $('#shuttle-token')
+  const originAtOpen = shuttle.data.origin
+  if ($('#forget-shuttle')) $('#forget-shuttle').onclick = () => {
+    dialog.close()
+    onShuttle(originAtOpen, '')
+  }
   const reveal = form.querySelector('[data-action="reveal"]')
   const save = form.querySelector('[type="submit"]')
   function theme(value) {
@@ -44,6 +52,10 @@ export function settings(onChange) {
     let away = true
     try { away = origin(url.value) !== server } catch {}
     $('#credential').hidden = away
+    if (shuttleToken) {
+      shuttleToken.value = ''
+      $('#shuttle-connection').hidden = away
+    }
     $('#new-server').hidden = !away
     save.textContent = away ? 'Save and open' : 'Save settings'
   }
@@ -59,6 +71,7 @@ export function settings(onChange) {
   }
   dialog.addEventListener('close', () => {
     token.value = ''
+    if (shuttleToken) shuttleToken.value = ''
     root.dataset.theme = savedTheme()
   }, {once: true})
   if (connected()) $('#disconnect').onclick = () => {
@@ -89,6 +102,7 @@ export function settings(onChange) {
       connect(token.value)
       onChange()
     }
+    if (shuttleToken?.value.trim()) onShuttle(originAtOpen, shuttleToken.value)
     dialog.close()
   }
   if (!connected() && !$('#credential').hidden) token.focus()
