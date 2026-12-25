@@ -137,6 +137,8 @@ func (h *hub) wake() {
 // way every MCP write is attributed to its client.
 type api struct {
 	shuttleOrigin string
+	loomBin       string
+	loomSlots     chan struct{}
 	version       string
 	live          *ticket.Live
 	root          string
@@ -233,6 +235,7 @@ func (a *api) session(name string) (*mcp.ClientSession, error) {
 
 func (a *api) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/dashboard", a.dashboard)
+	mux.HandleFunc("POST /api/loom/{resource}", a.loom)
 	mux.HandleFunc("GET /api/shuttle/{resource...}", a.shuttle)
 	mux.HandleFunc("POST /api/shuttle/{resource...}", a.shuttle)
 	mux.HandleFunc("GET /api/status", a.status)

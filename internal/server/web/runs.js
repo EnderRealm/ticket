@@ -1,4 +1,5 @@
 import {renderBoard} from './board.js'
+import {renderReviews, stageSession} from './evidence.js'
 import {icon, mark} from './icons.js'
 import {resourceTop, shuttleProblem, ticketReference, when} from './resource.js'
 import {confirmRun, runActions} from './run-actions.js'
@@ -83,7 +84,7 @@ function stages(run, format, output) {
       <span>${s.turns == null ? 'Turns unavailable' : Number(s.turns) + ' turns'} · ${s.spend?.priced ? dollars(s.spend.usd) : 'Unpriced'}
         ${s.processing_ms == null ? '' : ' · ' + Math.round(s.processing_ms / 1000) + 's'}</span>
       ${s.detail ? `<p class="prose">${format(s.detail)}</p>` : ''}
-      ${stageEvidence(s,format)}
+      ${stageEvidence(s,format)}<span data-session="${i}"></span>
       ${output ? `<button data-output="${i}" class="secondary">${icon('terminal')}Output</button><div class="run-output" hidden></div>` : ''}
     </li>`).join('')}</ol>
     ${!output ? '<p>Output is unavailable on this host.</p>' : ''}</section>`
@@ -111,6 +112,15 @@ async function showOutput(control, row, services, format) {
   } finally { control.disabled = false }
 }
 
+export function jobEvidence(panel,ws,row,services) {
+  const reviews = panel?.querySelector('.reviews')
+  if (!reviews || !row?.full) return
+  renderReviews(reviews,ws,row,services)
+  for (const slot of panel.querySelectorAll('[data-session]')) {
+    slot.innerHTML = stageSession(ws,row.full,row.full.stages[Number(slot.dataset.session)])
+  }
+}
+
 function renderJob(panel, ws, row, services) {
   const run = row.full, waiting = row.waiting
   const format = text => prose(text || '',ws.records,row.project)
@@ -135,12 +145,15 @@ function renderJob(panel, ws, row, services) {
       ${run.action_required ? `<div class="warning">${format(run.action_required.detail || run.action_required.reason)}</div>` : ''}
       <p>${escape(run.branch)} · ${escape(run.settlement?.state || 'No landing state')}</p>
       ${run.settlement?.detail ? `<p>${format(run.settlement.detail)}</p>` : ''}
-    </section>${stages(run,format,served(ws.shuttle,'output'))}` : ''}
+    </section>
+    ${ws.loom.state !== 'disabled' ? '<section><h3>Review rounds</h3><div class="reviews">Reading evidence…</div></section>' : ''}
+    ${stages(run,format,served(ws.shuttle,'output'))}` : ''}
     </div><aside>
       <section><h3>Job history ${count(links.length+1)}</h3>
       <p>${when(row.created_at)} · current selection</p>
       ${links.map(r => `<div class="related"><a href="${rowLink('runs',r.id)}">${escape(r.reference)}</a>${status(r)}${when(r.created_at)}</div>`).join('')}</section>
     </aside></div>`
+  jobEvidence(panel,ws,row,services)
   for (const button of panel.querySelectorAll('[data-run-action]')) {
     button.onclick = () => confirmRun(ws,row,button.dataset.runAction,services)
   }

@@ -19,7 +19,7 @@ export function resourceToolbar(ws, spec, f) {
 export function resourceRows(ws, spec, f, board) {
   const terms = f.query.trim().toLowerCase().split(/\s+/)
   const rows = spec.items(ws,board).filter(row => {
-    if (f.project && row.project !== f.project) return false
+    if (f.project && row.project !== f.project && !row.projects?.includes(f.project)) return false
     if (!spec.matches(row,f)) return false
     const search = [row.id, projectName(row.project), row.title, row.ticket,
       ...spec.search(row)].join(' ').toLowerCase()

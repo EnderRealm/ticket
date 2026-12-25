@@ -3,6 +3,7 @@ import {books} from './books.js'
 import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
 import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
+import {Loom} from './loom.js'
 import {clearChecks, testControls} from './manual.js'
 import {filtered, initialFilters, matches, setPad, workspace} from './model.js'
 import {observers} from './observers.js'
@@ -11,19 +12,21 @@ import {detail} from './reader.js'
 import {resourceFilters, resourceList, resourceRows, resourceToolbar} from './resource.js'
 import {clearRunActions} from './run-actions.js'
 import {jobs} from './run-model.js'
-import {jobSummary, runs} from './runs.js'
+import {jobEvidence, jobSummary, runs} from './runs.js'
 import {scratchControls, scratchList} from './scratch.js'
+import {sessions} from './sessions.js'
 import {settings} from './settings.js'
 import {scopeShuttle, served, Shuttle} from './shuttle.js'
 import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, rowLink, stamp, ticketLink, title, toast} from './ui.js'
 import * as views from './views.js'
 
+const loom = new Loom(request)
 const shuttle = new Shuttle(request)
 const content = $('#page')
 const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
 const phone = matchMedia('(max-width: 720px)')
-const resources = {runs, books, observers}
+const resources = {runs, books, observers, sessions}
 const detailPages = ['tickets', 'test', 'epics', ...Object.keys(resources)]
 const pages = ['inbox', 'projects', 'scratch', ...detailPages]
 const filters = {}
@@ -215,6 +218,7 @@ function attachProviders() {
   ws.catalogs = catalogs.get(shuttle.data)
   ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
   ws.notebookProjects = ws.shuttle.host ? readLocal('notebookProjects.' + ws.shuttle.host, {}) : {}
+  ws.loom = loom.select(ws.data,ws.projects)
   ws.jobs = jobs(ws)
 }
 
@@ -229,9 +233,26 @@ function redrawProviders() {
   }
 }
 
+async function ensureLoom() {
+  const data = ws.loom
+  if (data.state !== 'idle') return
+  try {
+    await loom.load()
+  } catch (err) {
+    if (data === ws?.loom && err.kind === 'unauthenticated') resetConnection(err)
+    return
+  }
+  if (ws?.loom !== data) return
+  if (page === 'sessions') redrawProviders()
+  if (page === 'runs' && reading) {
+    jobEvidence($('#detail'),ws,ws.jobs.all.find(r => r.id === selectedID),{loom,signal:reading.signal})
+  }
+  $('#workspace-search')?.oninput()
+}
+
 async function ensureJobs() {
   const data = shuttle.data
-  const activeOnly = !['runs','projects'].includes(page)
+  const activeOnly = !['runs','projects','sessions'].includes(page)
   if (!['ready','partial'].includes(data.state) || loadingDetails === data ||
       !ws.shuttle.runs.some(row => !row.full && !row.detailError && (!activeOnly || row.state === 'active'))) return
   loadingDetails = data
@@ -279,6 +300,7 @@ function openSettings() {
 }
 
 function resetConnection(reason) {
+  loom.select(null,[])
   shuttle.configure()
   clearRunActions()
   if (reason) {
@@ -324,6 +346,7 @@ function render() {
     return
   }
   ensureJobs()
+  if (['runs','sessions'].includes(page)) ensureLoom()
   ensureCatalog(resources[page])
   if (page === 'projects') {
     content.innerHTML = projects(ws)
@@ -410,7 +433,7 @@ function results() {
       return
     }
   }
-  const issue = ws.catalogs[page]?.issue
+  const issue = spec?.issue?.(ws) || ws.catalogs[page]?.issue
   const tabs = issue ? `<div class="warning">${escape(issue)}</div>` : inbox ? views.inboxTabs(rows,f) : page === 'runs' && !board ?
     `<div class="job-summary">${jobSummary(all)}<span>${all.filter(row => row.attention).length} need attention</span></div>` : ''
   if (board) {
@@ -457,7 +480,7 @@ function readDetails(item) {
   reading?.abort()
   reading = new AbortController()
   const panel = $('#detail')
-  resources[page].detail(panel,ws,item,{shuttle, refresh, mobile:phone.matches, signal:reading.signal})
+  resources[page].detail(panel,ws,item,{shuttle, loom, refresh, mobile:phone.matches, signal:reading.signal})
   panel.scrollTop = detailTop
 }
 
@@ -578,13 +601,20 @@ async function markReady(id, control) {
 
 function search() {
   if (!ws || dialog.open) return
-  modal('Search workspace', `<input id="workspace-search" type="search" aria-label="Search workspace" placeholder="Ticket title, project or ID" autocomplete="off">
+  ensureLoom()
+  modal('Search workspace', `<input id="workspace-search" type="search" aria-label="Search workspace" placeholder="Ticket, session, project or ID" autocomplete="off">
     <div class="search-results"></div>`)
   const input = $('#workspace-search')
   input.oninput = () => {
     const found = ws.tickets.filter(t => matches(t, input.value)).sort((a, b) => b.changed.localeCompare(a.changed)).slice(0, 40)
-    $('.search-results').innerHTML = found.map(t => `<div class="related">${mark(t.project)}
-      ${recordTitle(ws, t)}${idButton(t.id)}</div>`).join('') || '<p>No matching tickets.</p>'
+    const tickets = found.map(t => `<div class="related">${mark(t.project)}
+      ${recordTitle(ws, t)}${idButton(t.id)}</div>`).join('')
+    const rows = resourceRows(ws,sessions,{...defaults('sessions'),query:input.value}).slice(0,20)
+    const links = rows.map(r => `<div class="related">${mark(r.project)}
+      <a href="${rowLink('sessions',r.id)}">${escape(r.title)} · ${escape(r.id)}</a></div>`).join('')
+    const state = ws.loom.state === 'loading' ? 'Reading Loom sessions…' : ws.loom.issue || ''
+    $('.search-results').innerHTML = (links ? '<h3>Sessions</h3>' + links + '<h3>Tickets</h3>' : '') +
+      tickets + (!links && !tickets ? '<p>No matching records.</p>' : '') + (state ? '<p>' + escape(state) + '</p>' : '')
   }
   input.oninput()
   input.focus()

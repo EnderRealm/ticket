@@ -219,6 +219,28 @@ For the `notebook` capability the adapter reads `GET /api/shuttle/observers`,
 Weaver scopes entries before requesting detail. A detail whose revision or
 ticket differs from the notebook listing is marked stale.
 
+### Weaver Loom reports
+
+With `--loom-bin /absolute/path/to/loom`, the dashboard includes
+`loom_available: true`. Each authenticated POST below runs a fixed command on
+the Ticket host with Loom's own configuration. It returns Loom's JSON document
+without the process's stderr. Summaries can include local paths, command
+arguments, session titles and commit subjects. All configured Ticket callers
+have the same read access. Project selection scopes the view in the browser.
+
+| Path | JSON request |
+| --- | --- |
+| `/api/loom/sessions` | `{"projects":["ticket","loom"]}` with at least one project |
+| `/api/loom/session-report` | `{"agent":"codex-cli","session":"<session_id>"}` |
+| `/api/loom/run-report` | `{"run":"<worker_run_id>"}` from a Shuttle segment |
+
+The first two accept optional `since`, `until` and `cursor`. Each page holds
+up to 1,000 records. Repeat the same selection with `next_cursor` until null.
+Loom's `not_found` and `unavailable` documents retain their states. A missing
+adapter returns 503, a malformed selection 400, a failed command or invalid
+report 502. A report is limited to 16 MiB and a request to 25 seconds.
+Nothing in this interface changes Loom's configuration.
+
 ### `GET /api/status`
 
 The current revision, who is asking, and the machine's sync and journal loops.

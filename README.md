@@ -181,7 +181,7 @@ Setup, Server & Journal:
   status                 System status and project overview
   sync                   Sync ticket changes to git
   serve                  Start MCP server on stdio
-  server                 Serve Weaver, /api and /mcp [--shuttle-url <origin>]
+  server                 Serve Weaver and API [--shuttle-url] [--loom-bin]
   activate               Activate Root and cross-project parents
   watch start|stop|status|logs   Background git commit watcher
   recompute              Rebuild commit journal from git history
@@ -797,6 +797,15 @@ to assign a notebook's unlinked questions to a selected project. Assignments
 stay in this browser, scoped to the Ticket server and Shuttle host. Open the
 source entry for its notebook revision, subject and actions. Missing evidence
 and partial notebook reads remain visible.
+
+On a machine with a Loom summary store, `tk server --loom-bin /absolute/path/to/loom`
+enables **Sessions** and review evidence in **Runs**. The local Loom executable
+must support `sessions`, `session-report` and `run-report`. Ticket clients
+can read those reports with their existing bearer token. No connection to
+Shuttle is required for Sessions. Workspace search includes sessions in
+selected projects. A last event is a timestamp, and the outcome is what the
+associated run reported. Review attempts without a confirmed transcript
+remain visible. Refresh to reread the reports.
 
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list

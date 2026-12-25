@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Connect Weaver to optional Loom reports. Follow session delivery, tool use, retries and review verdicts from tickets and jobs.
 - Add scoped observer questions, reading evidence and notebook project assignments in Weaver.
 - Add a project-scoped Books list and phase reader for Shuttle hosts advertising `books`.
 - Show Shuttle jobs, execution details, controls, project costs and a latest-attempt board in Weaver Runs.

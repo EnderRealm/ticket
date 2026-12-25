@@ -14,6 +14,7 @@ export function rail(ws, page) {
     ['epics', 'epic', 'Epics'],
     ['books', 'folio', 'Books'],
     ['runs', 'run', 'Runs', ws?.jobs.attention],
+    ['sessions', 'terminal', 'Sessions'],
     ['observers', 'pulse', 'Observers']
   ]
   const nav = tabs.map(([key, glyph, label, size]) =>

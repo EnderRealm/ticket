@@ -44,3 +44,10 @@
   width: 100%; height: var(--control-height); font-weight: var(--weight-regular);
   background: var(--surface); border: var(--panel-border); border-radius: var(--control-radius);
 }
+
+.evidence { padding-block: var(--space-8); border-top: var(--row-divider); overflow-wrap: anywhere }
+#detail .evidence p { margin-block: var(--space-4); font-size: var(--data-size); color: var(--ink-secondary) }
+.review-report + .review-report { border-top: var(--panel-border); margin-top: var(--space-12) }
+.reviews summary, .evidence summary { cursor: pointer; color: var(--action); padding-block: var(--space-8) }
+.session-link { display: block; font: var(--id-size)/var(--leading-body) var(--font-mono); overflow-wrap: anywhere }
+.search-results a { overflow-wrap: anywhere }
