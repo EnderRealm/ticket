@@ -7,7 +7,17 @@ const options = values => [...new Set(values)].sort().map(value => [value,value]
 const date = value => Number.isFinite(Date.parse(value)) ? Date.parse(value) : null
 const state = row => row.latest?.outcome || 'No reading'
 
-export async function loadObservers(ws, read) {
+// Settings needs the assignment choices before Observers is opened. Share
+// the index for this host and project selection, keeping readings on demand.
+export function notebookIndex(ws, read) {
+  const catalogs = ws.catalogs
+  return catalogs.notebookIndex ??= loadIndex(ws.selection,read).catch(err => {
+    delete catalogs.notebookIndex
+    throw err
+  })
+}
+
+async function loadIndex(selection, read) {
   const catalog = await read('observers')
   if (!Array.isArray(catalog.observers)) throw new Error('Invalid observer catalog.')
   const notebooks = []
@@ -31,9 +41,8 @@ export async function loadObservers(ws, read) {
           failures++
           return []
         }
-        const project = e.ticket ? e.ticket.split('/')[0] : ws.notebookProjects[notebook]
-        if (!project || !ws.selection.has(project) || (e.ticket && e.ticket.split('/').length !== 2)) return []
-        return [{id:ws.shuttle.host + '/' + e.id, reference:e.id, project, observer:notebook,
+        if (e.ticket && (!selection.has(e.ticket.split('/')[0]) || e.ticket.split('/').length !== 2)) return []
+        return [{reference:e.id, observer:notebook,
           ticket:e.ticket, title:e.question, latest:e.latest, state:e.state, reading:date(e.latest?.at),
           revision:index.revision, slug, link:e.ticket ? 'linked' : 'unlinked'}]
       })
@@ -42,6 +51,17 @@ export async function loadObservers(ws, read) {
       failures++
       return []
     }
+  })
+  return {entries,failures,notebooks:notebooks.sort()}
+}
+
+export async function loadObservers(ws, read) {
+  const index = await notebookIndex(ws,read)
+  let failures = index.failures
+  const entries = index.entries.flatMap(entry => {
+    const project = entry.ticket ? entry.ticket.split('/')[0] : ws.notebookProjects[entry.observer]
+    if (!ws.selection.has(project)) return []
+    return [{...entry,id:ws.shuttle.host + '/' + entry.reference,project}]
   })
   const items = await collect(entries,async row => {
     try {
@@ -59,24 +79,22 @@ export async function loadObservers(ws, read) {
     }
     return row
   })
-  const unassigned = notebooks.some(n => !ws.notebookProjects[n])
+  const unassigned = index.notebooks.some(n => !ws.notebookProjects[n])
   const issue = [failures ? 'Partial notebooks. Some questions or readings could not be read.' : '',
     unassigned ? 'Assign notebooks in Settings to see questions without a ticket.' : ''].filter(Boolean).join(' ')
-  return {items, issue, notebooks:notebooks.sort()}
+  return {items, issue}
 }
 
-export function notebookSettings(ws) {
-  const notebooks = ws?.catalogs.observers?.notebooks
-  if (!notebooks?.length) return ''
-  return `<fieldset id="notebook-projects"><legend>Notebook projects</legend>
-    <p>Used only for questions without a linked ticket.</p>
+export function notebookSettings(ws,{notebooks,failures}) {
+  const issue = failures ? '<p class="warning">Some notebooks could not be read. Refresh Weaver to try again.</p>' : ''
+  if (!notebooks.length) return issue || '<p>No questions need a notebook assignment.</p>'
+  return `${issue}<p>Used only for questions without a linked ticket.</p>
     ${notebooks.map(n => `<label>${escape(n)}
       <select data-notebook="${escape(n)}">
         <option value="">Unassigned</option>
         ${ws.projects.map(p => `<option value="${escape(p)}" ${ws.notebookProjects[n] === p ? 'selected' : ''}>${escape(projectName(p))}</option>`).join('')}
         ${ws.notebookProjects[n] && !ws.projects.includes(ws.notebookProjects[n]) ? '<option value="-" selected>Outside selection</option>' : ''}
-      </select></label>`).join('')}
-  </fieldset>`
+      </select></label>`).join('')}`
 }
 
 function readings(observations, format) {

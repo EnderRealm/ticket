@@ -792,8 +792,9 @@ children. Missing documents and revision mismatches are labeled. The Folio
 artifact and document revision come from the epic when present.
 
 **Observers** lists questions from the Shuttle notebooks the host serves.
-A linked ticket determines the project. After opening Observers, use Settings
-to assign a notebook's unlinked questions to a selected project. Assignments
+A linked ticket determines the project. With Shuttle connected, open Settings
+from any page and use **Notebook projects** to assign unlinked questions to
+a selected project. Choices come from the host's notebook index. Assignments
 stay in this browser, scoped to the Ticket server and Shuttle host. Open the
 source entry for its notebook revision, subject and actions. Missing evidence
 and partial notebook reads remain visible.

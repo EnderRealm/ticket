@@ -13,9 +13,13 @@
 @media (max-width: 340px) {
   .brand svg { display: none }
 }
-dialog:has(#editor) { width: min(700px, 96vw); padding-bottom: 0 }
-dialog[open]:has(#editor) { display: flex; flex-direction: column; overflow: hidden }
-#editor { min-height: 0; display: flex; flex-direction: column; gap: 0 }
+dialog:has(#editor) { width: min(700px, 96vw) }
+/* Keep the header and save controls fixed while assignments load. */
+dialog:has(#notebook-projects) { height: min(90dvh, 64rem) }
+dialog[open]:has(#editor, #preferences) { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0 }
+#editor, #preferences { min-height: 0; display: flex; flex-direction: column; gap: 0 }
+#preferences { flex: 1 }
+#preferences .editor-body { flex: 1; gap: var(--space-18); align-content: start }
 .editor-body { min-height: 0; display: grid; gap: var(--space-14); overflow: auto; padding: var(--space-4) var(--space-6) var(--space-14) }
 dialog[data-saving] [data-action=close] { opacity: .5; pointer-events: none }
 .input-form, .input-form label, #reconcile:not(:empty) { display: grid; gap: var(--space-14) }
@@ -26,7 +30,7 @@ dialog[data-saving] [data-action=close] { opacity: .5; pointer-events: none }
   font-weight: var(--weight-regular); height: auto;
 }
 .input-form textarea { resize: vertical }
-.input-form .actions { flex: none; background: var(--surface); border-top: var(--row-divider);
+.input-form .actions, #preferences .actions { flex: none; background: var(--surface); border-top: var(--row-divider);
   padding-block: var(--space-14); z-index: var(--layer-sticky) }
 .input-form .actions, .decision-actions, .dep-list, .dep-pick, .dep-list > div { display: flex; align-items: center; gap: var(--space-8) }
 .input-form .warning, #reconcile { scroll-margin: var(--space-8) 0 }

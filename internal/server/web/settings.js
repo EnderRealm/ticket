@@ -1,7 +1,7 @@
 import {icon} from './icons.js'
 import {connect, connected, origin, readPreference, remember, server} from './client.js'
-import {notebookSettings} from './observers.js'
-import {shuttleSettings} from './shuttle.js'
+import {notebookIndex, notebookSettings} from './observers.js'
+import {served, shuttleSettings} from './shuttle.js'
 import {$, button, escape, modal} from './ui.js'
 
 const root = document.documentElement
@@ -10,27 +10,43 @@ root.dataset.theme = savedTheme()
 
 export function settings(onChange, shuttle, onShuttle, ws, setNotebooks) {
   const address = connected() ? server : readPreference('server', server)
+  const provider = shuttle.data
+  const notebooks = ws && ['ready','partial'].includes(provider.state) && served(provider,'notebook')
   const dialog = modal('Settings', `<form id="preferences">
-    <fieldset><legend>Appearance</legend>
-      <div class="segments">${['light', 'dark'].map(mode =>
-        `<button type="button" data-mode="${mode}">${icon(mode === 'dark' ? 'moon' : 'sun')}${mode === 'dark' ? 'Dark' : 'Light'}</button>`
-      ).join('')}</div>
-    </fieldset>
-    <label>Server URL<input name="server" type="url" required autocomplete="off" value="${escape(address)}"></label>
-    <div id="credential"><label for="token">Token</label>
-      <div class="secret"><input id="token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"
-        placeholder="${connected() ? 'Leave blank to keep your current token' : 'Paste your Ticket token'}">
-        ${button('reveal', 'Show token', 'eye')}</div>
-      <p>The token stays in this tab until you reload or disconnect.</p>
+    <div class="editor-body">
+      <fieldset><legend>Appearance</legend>
+        <div class="segments">${['light', 'dark'].map(mode =>
+          `<button type="button" data-mode="${mode}">${icon(mode === 'dark' ? 'moon' : 'sun')}${mode === 'dark' ? 'Dark' : 'Light'}</button>`
+        ).join('')}</div>
+      </fieldset>
+      <label>Server URL<input name="server" type="url" required autocomplete="off" value="${escape(address)}"></label>
+      <div id="credential"><label for="token">Token</label>
+        <div class="secret"><input id="token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"
+          placeholder="${connected() ? 'Leave blank to keep your current token' : 'Paste your Ticket token'}">
+          ${button('reveal', 'Show token', 'eye')}</div>
+        <p>The token stays in this tab until you reload or disconnect.</p>
+      </div>
+      ${connected() ? shuttleSettings(shuttle) : ''}
+      ${notebooks ? `<fieldset id="notebook-projects"><legend>Notebook projects</legend>
+        <div role="status">Reading notebooks…</div></fieldset>` : ''}
+      <p id="new-server" hidden>Weaver will open at this address. Enter its token there.</p>
     </div>
-    ${connected() ? shuttleSettings(shuttle) : ''}
-    ${notebookSettings(ws)}
-    <p id="new-server" hidden>Weaver will open at this address. Enter its token there.</p>
     <div class="actions">${connected() ? '<button type="button" id="disconnect">Disconnect</button>' : ''}
       <button type="button" data-action="close">Cancel</button>
       <button class="primary" type="submit">Save settings</button></div>
   </form>`)
   const form = $('#preferences')
+  if (notebooks) {
+    const target = form.querySelector('#notebook-projects div')
+    const active = () => dialog.open && form.isConnected && provider === shuttle.data
+    notebookIndex(ws,path => shuttle.read(path,undefined,provider.host)).then(index => {
+      if (active()) target.innerHTML = notebookSettings(ws,index)
+    }).catch(error => {
+      if (!active()) return
+      if (error.kind === 'unauthenticated') return onChange(error)
+      target.textContent = 'Notebook assignments unavailable. ' + error.message
+    })
+  }
   const url = form.elements.server
   const token = $('#token')
   const shuttleToken = $('#shuttle-token')

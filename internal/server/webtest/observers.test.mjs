@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {loadObservers, observers} from '../web/observers.js'
+import {loadObservers, notebookIndex, notebookSettings, observers} from '../web/observers.js'
 import {resourceFilters, resourceRows} from '../web/resource.js'
 
 const observer = 'ops/nightly'
@@ -38,4 +38,36 @@ test('an explicit notebook project applies only without a ticket, and stale or h
   assert.match(stale.issue,/changed/)
   assert.equal(stale.entry,undefined)
   assert(!calls.some(path => path.endsWith('q-2')))
+})
+
+test('Settings can assign before opening Observers without loading readings or exposing hidden projects', async () => {
+  const ws = {...model({}),projects:['ticket','loom']}
+  const requests = []
+  const track = path => {
+    requests.push(path)
+    return read(path)
+  }
+  const index = await notebookIndex(ws,track)
+  assert.deepEqual(index.notebooks,[observer])
+  assert.deepEqual(requests,['observers','observers/ops/nightly/entries','observers/ops/offline/entries'])
+  assert.equal(index.entries.some(e => e.ticket === 'other/a-0001'),false)
+  const html = notebookSettings(ws,index)
+  assert.match(html,/data-notebook="ops\/nightly"/)
+  assert.match(html,/Some notebooks/)
+  assert.doesNotMatch(html,/value="other"/)
+  ws.notebookProjects[observer] = 'loom'
+  const {items} = await loadObservers(ws,track)
+  assert.equal(requests.filter(p => p === 'observers').length,1)
+  assert.equal(items.find(r => r.link === 'unlinked').project,'loom')
+  assert.equal(items.find(r => r.ticket === 'ticket/a-0001').project,'ticket')
+  ws.notebookProjects[observer] = 'other'
+  assert.match(notebookSettings(ws,index),/Outside selection/)
+  assert.equal((await loadObservers(ws,track)).items.some(r => r.link === 'unlinked'),false)
+})
+
+test('a failed notebook lookup can be retried without reloading the workspace', async () => {
+  const ws = model({})
+  await assert.rejects(notebookIndex(ws,async () => { throw new Error('offline') }),/offline/)
+  const result = await notebookIndex(ws,async () => ({observers:[]}))
+  assert.match(notebookSettings(ws,result),/No questions/)
 })

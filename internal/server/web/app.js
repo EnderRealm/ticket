@@ -209,15 +209,19 @@ async function ensureCatalog(spec) {
   if (!spec?.load || !['ready','partial'].includes(data.state) ||
       !served(data,spec.capability) || ws.catalogs[spec.key]) return
   const target = ws.catalogs
-  target[spec.key] = {loading:true, items:[]}
+  const pending = target[spec.key] = {loading:true, items:[]}
+  let result
   try {
     const read = path => shuttle.read(path,undefined,data.host)
-    target[spec.key] = await spec.load(ws,read)
+    result = await spec.load(ws,read)
   } catch (err) {
     if (data !== shuttle.data) return
     if (err.kind === 'unauthenticated') return resetConnection(err)
-    target[spec.key] = {error:err.message, items:[]}
+    result = {error:err.message, items:[]}
   }
+  // Saving a notebook assignment invalidates a read even on the same host.
+  if (target[spec.key] !== pending) return
+  target[spec.key] = result
   if (data === shuttle.data && target === ws?.catalogs && page === spec.key) redrawProviders()
 }
 
