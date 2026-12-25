@@ -1,8 +1,9 @@
 import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
 import {icon, mark} from './icons.js'
-import {choose, filtered, initialFilters, matches, workspace} from './model.js'
+import {filtered, initialFilters, matches, workspace} from './model.js'
+import {projects, projectControls} from './projects.js'
 import {settings} from './settings.js'
-import {$, button, copy, count, empty, escape, idButton, modal, projectName, stamp, ticketLink, title} from './ui.js'
+import {$, button, copy, count, empty, escape, idButton, modal, stamp, ticketLink, title} from './ui.js'
 import * as views from './views.js'
 
 const content = $('#page')
@@ -41,7 +42,8 @@ function route() {
   }
   if (page === 'tickets' && search) {
     const params = new URLSearchParams(search)
-    filters.tickets = {...initialFilters('tickets'), project: params.get('project') || ''}
+    filters.tickets = {...initialFilters('tickets'), project: params.get('project') || '',
+      status: params.get('status') ?? 'current', type: params.get('type') || ''}
   }
   if (ws && focusID && ws.records.has(focusID)) {
     if (dock === 'hidden') dock = 'right'
@@ -55,6 +57,10 @@ function route() {
   if (narrow.matches) updateRail(false)
   document.title = title(page) + ' · Weaver'
   render()
+  if (ws && location.hash === '#projects/manage') {
+    history.replaceState(null, '', '#projects')
+    projectAction('project-manager')
+  }
 }
 
 function header() {
@@ -110,6 +116,7 @@ async function refresh() {
 }
 
 function resetConnection() {
+  $('#toast').hidden = true
   refreshing?.abort()
   reading?.abort()
   refreshing = ws = lastData = error = undefined
@@ -146,11 +153,14 @@ function render() {
     return
   }
   if (page === 'projects') {
-    content.innerHTML = views.projects(ws)
+    content.innerHTML = projects(ws)
     return
   }
   const f = filters[page]
-  if (f.project && !ws.projects.includes(f.project)) f.project = ''
+  if (f.project && !ws.projects.includes(f.project)) {
+    content.innerHTML = outsideSelection(f.project)
+    return
+  }
   const layout = page !== 'tickets' ? '' : `<div class="segments" role="group" aria-label="Details layout">
     ${[['right', 'panelRight', 'Details on right'], ['bottom', 'bottom', 'Details below'], ['hidden', 'none', 'Hide details']]
       .map(([key, glyph, label]) => `<button data-action="dock" data-value="${key}" aria-pressed="${dock === key}"
@@ -176,8 +186,7 @@ function results() {
       return
     }
     if (!ws.selection.has(wanted.project)) {
-      dest.innerHTML = empty('Project outside your selection', 'Select this project to open the ticket.',
-        `<button class="primary" data-action="select" data-value="${escape(wanted.project)}">Select and open</button>`)
+      dest.innerHTML = outsideSelection(wanted.project)
       return
     }
   }
@@ -269,18 +278,37 @@ function layout(value) {
   if ($('#detail') && detail) $('#detail').dataset.restore = detail
 }
 
-function selectProject(project, selected) {
-  choose(ws, project, selected)
-  ws = workspace(ws.data)
-  route()
+function outsideSelection(project) {
+  if (!ws.data.namespaces.includes(project)) {
+    return empty('Project unavailable', 'The server did not return this project.', '<a href="#projects">View projects</a>')
+  }
+  if (ws.layout.archived.includes(project)) {
+    return empty('Archived project', 'Restore the project before opening it.', '<a href="#projects/manage">Manage projects</a>')
+  }
+  return empty('Project outside your selection', 'Select this project to open the requested record.',
+    `<button class="primary" data-action="project-select" data-value="${escape(project)}">Select and open</button>`)
 }
+
+const projectAction = projectControls(() => ws, layout => {
+  const scroll = ['#projects', '#rail', '.list', '#detail'].map(selector => [selector, $(selector)?.scrollTop])
+  saveLocal('directory', layout)
+  ws = workspace(ws.data, ws.asOf, layout)
+  for (const f of Object.values(filters)) {
+    if (f.project && !ws.projects.includes(f.project)) f.project = ''
+  }
+  render()
+  for (const [selector, top] of scroll) {
+    if (top && $(selector)) $(selector).scrollTop = top
+  }
+})
 
 function go(hash) {
   if (location.hash === hash) route()
   else location.hash = hash
 }
 
-function handle(action, value) {
+function handle(action, value, control) {
+  if (action.startsWith('project-')) return projectAction(action, value, control)
   const f = filters[page]
   switch (action) {
     case 'settings': settings(resetConnection); break
@@ -288,8 +316,6 @@ function handle(action, value) {
     case 'retry': refresh(); break
     case 'copy': copy(value); break
     case 'url': copy(new URL(ticketLink(value), location.href).href); break
-    case 'manage': go('#projects'); break
-    case 'select': selectProject(value, true); break
     case 'reset': changeFilter('reset'); break
     case 'filters': toggleFilters(); break
     case 'kind': changeFilter('kind', value); break
@@ -302,7 +328,7 @@ function handle(action, value) {
       if (ws.later.has(value)) ws.later.delete(value)
       else ws.later.add(value)
       saveLocal('later', Array.from(ws.later))
-      ws = workspace(ws.data)
+      ws = workspace(ws.data, ws.asOf, ws.layout)
       results()
       break
     }
@@ -324,7 +350,7 @@ function handle(action, value) {
 document.addEventListener('click', event => {
   const element = event.target.closest('[data-action]')
   if (element) {
-    handle(element.dataset.action, element.dataset.value)
+    handle(element.dataset.action, element.dataset.value, element)
     return
   }
   const link = event.target.closest('a[href^="#"]')
@@ -348,7 +374,6 @@ content.addEventListener('submit', event => {
 document.addEventListener('change', event => {
   const field = event.target
   if (field.matches('.toolbar select')) changeFilter(field.name, field.value)
-  if (field.name === 'selected') selectProject(field.value, field.checked)
 })
 document.addEventListener('input', event => {
   if (event.target.id === 'query') changeFilter('query', event.target.value)

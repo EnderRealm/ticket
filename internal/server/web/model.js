@@ -1,25 +1,17 @@
-import {readLocal, saveLocal} from './client.js'
+import {readLocal} from './client.js'
+import {directory, matchesStatus} from './directory.js'
 import {projectName, terminal} from './ui.js'
 
-const defaults = [
-  ['Weaver', ['ticket', 'warp', 'loom', 'weft']],
-  ['Operations', ['shuttle', 'ghostwheel', 'storage']],
-  ['Ungrouped', ['_root', 'village2', 'snag']]
-]
-
-export function workspace(data) {
+export function workspace(data, asOf = Date.now(), saved = readLocal('directory', null)) {
   if (!data?.snapshot || !Array.isArray(data.namespaces) || !Array.isArray(data.tickets) ||
       typeof data.complete !== 'boolean') {
     throw new Error('This server did not return a Weaver dashboard.')
   }
-  const names = new Set(data.namespaces)
-  const groups = defaults.map(([name, projects]) => ({
-    name, projects: projects.filter(project => names.has(project))
-  }))
-  const available = groups.flatMap(group => group.projects)
-  const chosen = readLocal('selected', available)
-  const selection = new Set(Array.isArray(chosen) ? chosen : available)
-  const projects = data.namespaces.filter(p => selection.has(p))
+  const layout = directory(data.namespaces, saved, readLocal('selected', null))
+  const selection = new Set(layout.selected)
+  const active = new Set(data.namespaces.filter(p => !layout.archived.includes(p)))
+  const groups = layout.groups.map(({name, projects}) => ({name, projects: projects.filter(p => active.has(p))}))
+  const projects = groups.flatMap(group => group.projects).filter(p => selection.has(p))
   const records = new Map()
   for (const row of data.tickets) {
     const ticket = row.ticket
@@ -44,17 +36,7 @@ export function workspace(data) {
     const key = [kind, ticket.id, ticket.revision].join('|')
     decisions.push({...ticket, kind, key, later: later.has(key)})
   }
-  for (const p of projects) {
-    if (!available.includes(p)) groups.at(-1).projects.push(p)
-  }
-  return {data, records, selection, projects, groups, tickets, decisions, later}
-}
-
-export function choose(ws, project, selected) {
-  if (!ws.data.namespaces.includes(project)) return
-  if (selected) ws.selection.add(project)
-  else ws.selection.delete(project)
-  saveLocal('selected', Array.from(ws.selection))
+  return {data, asOf, layout, records, selection, projects, groups, tickets, decisions, later}
 }
 
 export const initialFilters = page => ({
@@ -87,9 +69,7 @@ export function filtered(ws, page, filters) {
     if (filters.type && filters.type !== t.type) return false
     if (inbox) {
       if (filters.status && (filters.status === 'later') !== t.later) return false
-    } else if (filters.status === 'current') {
-      if (terminal(t) && !(Date.parse(t.closed) > Date.now() - 7 * 86400000)) return false
-    } else if (filters.status && t.status !== filters.status) return false
+    } else if (!matchesStatus(t, filters.status, ws.asOf)) return false
     return matches(t, filters.query)
   })
   const total = rows.length

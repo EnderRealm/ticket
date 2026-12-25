@@ -73,12 +73,21 @@ export function modal(heading, html) {
 }
 
 let toastTimer
-export function toast(message) {
+export function toast(message, undo) {
   const node = $('#toast')
   node.textContent = message
+  if (undo) {
+    const action = document.createElement('button')
+    action.textContent = 'Undo'
+    action.onclick = () => {
+      node.hidden = true
+      undo()
+    }
+    node.append(action)
+  }
   node.hidden = false
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => { node.hidden = true }, 3500)
+  toastTimer = setTimeout(() => { node.hidden = true }, undo ? 5500 : 3500)
 }
 
 export async function copy(value) {

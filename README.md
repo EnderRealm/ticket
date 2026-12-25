@@ -732,8 +732,13 @@ a configured client token. The browser keeps the token in memory until you disco
 reload. Changing the server URL opens Weaver at that origin and asks for its own token.
 The app ships in the binary and needs no separate frontend server or build step.
 
-Inbox lists ticket questions, tests and grooming decisions. Use Projects to choose the
-namespaces in your workspace. Select a title to read the ticket, click its ID to copy the
+Inbox lists ticket questions, tests and grooming decisions. Projects shows status counts,
+the frontier and seven-day velocity. Pin the namespaces to include in your workspace.
+Drag cards or rail entries to reorder them within or between named groups. The handle
+also opens move, size and archive controls. Restore an archived project in **Manage
+projects** and pin it to select it again. These choices stay in this browser.
+
+Select a title to read the ticket, click its ID to copy the
 qualified ID, or use the link button to copy a URL. The header shows the running version
 and time of the last successful refresh. The refresh button reads the current graph.
 

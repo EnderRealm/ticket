@@ -1,4 +1,6 @@
 import {icon, mark} from './icons.js'
+import {metricFilters} from './directory.js'
+import {projectRail} from './projects.js'
 import {age, badge, button, control, count, empty, escape, idButton, priority, projectName, prose, stamp, statuses, ticketLink, title} from './ui.js'
 
 export function rail(ws, page) {
@@ -10,29 +12,7 @@ export function rail(ws, page) {
   const nav = tabs.map(([key, glyph, label, size]) =>
     `<a href="#${key}" title="${label}" ${key === page ? 'aria-current="page"' : ''}>
       ${icon(glyph, 18)}<span>${label}</span>${size ? count(size) : ''}</a>`).join('')
-  const groups = ws?.groups.map(group => {
-    const projects = group.projects.filter(p => ws.selection.has(p))
-    if (!projects.length) return ''
-    return `<details open class="rail-group"><summary>${icon('folder', 14)}${escape(group.name)} ${count(projects.length)}</summary>
-      ${projects.map(project => `<a href="#tickets?project=${encodeURIComponent(project)}">${mark(project)}${escape(projectName(project))}</a>`).join('')}
-    </details>`
-  }).join('') || ''
-  return `<nav aria-label="Main navigation">${nav}</nav>
-    <section class="rail-projects"><div><strong>Projects</strong>${button('manage', 'Manage projects', 'manage')}</div>
-      ${groups || '<a href="#projects">Choose projects</a>'}</section>`
-}
-
-export function selection(ws, query = '') {
-  return ws.data.namespaces.filter(p => projectName(p).toLowerCase().includes(query.toLowerCase()))
-    .map(p => `<label class="project-option">${mark(p)}${escape(projectName(p))}
-      <input type="checkbox" name="selected" value="${escape(p)}" ${ws.selection.has(p) ? 'checked' : ''}></label>`)
-    .join('') || '<p>No matching projects.</p>'
-}
-
-export function projects(ws) {
-  return `<div class="page-title"><h1>Projects ${count(ws.data.namespaces.length)}</h1></div>
-    <div class="panel scroll chooser"><h2>Selected projects</h2>
-    <p>Choose the projects that appear in your workspace.</p>${selection(ws)}</div>`
+  return `<nav aria-label="Main navigation">${nav}</nav>${projectRail(ws)}`
 }
 
 const kinds = {answer: ['Answer', 'reply'], test: ['Test', 'lab'], grooming: ['Grooming', 'list']}
@@ -45,7 +25,7 @@ export function toolbar(ws, page, f) {
   const inbox = page === 'inbox'
   const projectOptions = [['', 'All selected'], ...ws.projects.map(p => [p, projectName(p)])]
   const states = inbox ? [['', 'All pending'], ['now', 'Up next'], ['later', 'Later']] :
-    [['current', 'Active + recent'], ['', 'All statuses'], ...statuses.map(s => [s, title(s)])]
+    [['current', 'Active + recent'], ['', 'All statuses'], ...statuses.map(s => [s, title(s)]), ...metricFilters]
   const sorts = inbox ? ['priority', 'project', 'kind', 'age', 'title'] : ['changed', 'priority', 'status', 'project', 'title', 'id', 'type']
   const types = [['', 'All types'], ['feature', 'Features'], ['bug', 'Bugs']]
   if (!inbox) types.push(['epic', 'Epics'])

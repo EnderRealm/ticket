@@ -1,0 +1,174 @@
+/* The rail and card grid share project order, groups and drop targets. */
+.rail-projects { border-top: var(--panel-border); margin-top: var(--space-12); padding-top: var(--space-6) }
+.rail-caption, .group-head, .group-label, .rail-project, .card-head, .card-head a, .velocity-head,
+.velocity, .velocity a, .velocity button, .highlights section > a, .progress, .project-option, .project-option label {
+  display: flex; align-items: center; min-width: 0; gap: var(--space-6);
+}
+.rail-caption { padding-left: var(--space-10) }
+.rail-caption strong { margin-right: auto }
+.rail-caption .square, .group-head > .square { width: var(--size-mini); height: var(--size-mini) }
+#find-project { margin-block: var(--space-8) }
+.rail-group { margin-top: var(--space-6) }
+.group-head > button:first-child { min-width: 0; justify-content: flex-start; font-weight: var(--title-weight) }
+.rail-group .group-head > button:first-child { flex: 1; min-height: var(--nav-group-height); font-size: var(--type-meta) }
+.group-head button[aria-expanded=false] .icon:first-child { transform: rotate(-90deg) }
+.group-label span:first-of-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.group-label .icon:nth-child(2), #rail .group-label .icon:nth-child(2) { color: var(--action) }
+:is(.rail-group, .grid-group):nth-child(2n) .group-label .icon:nth-child(2),
+#rail .rail-group:nth-child(2n) .group-label .icon:nth-child(2) { color: var(--positive) }
+.group-label .icon:first-child { color: var(--ink-muted) }
+.rail-group .count { padding: 0; background: none; font-weight: var(--weight-regular) }
+.rail-project { position: relative; gap: 0; border-radius: var(--control-radius); cursor: grab }
+#rail .rail-project a { padding-inline: var(--space-4); flex: 1; min-height: var(--nav-project-height);
+  font-weight: var(--weight-regular); overflow-wrap: anywhere; min-width: 0; gap: var(--space-6) }
+.rail-project .mark { background: none; width: var(--size-mark-sm); height: var(--size-mark-sm); font-size: var(--type-caption) }
+#rail .rail-project .mark .icon { color: inherit; width: var(--icon-sm); height: var(--icon-sm) }
+.grip { color: var(--ink-icon); height: var(--size-mini); width: var(--icon-lg); flex: none; cursor: grab; touch-action: none }
+.rail-project .grip { opacity: 0 }
+.rail-project:hover .grip, .rail-project .grip:focus-visible { opacity: 1 }
+.new-group { margin-top: var(--space-14); height: var(--size-compact); padding-inline: var(--space-8) }
+.drop-empty { text-align: center; color: var(--ink-muted); font-size: var(--type-meta);
+  padding: var(--space-16); border: var(--line) dashed var(--border); border-radius: var(--control-radius); flex: 1 }
+.rail-group .drop-empty { padding: var(--space-4); margin: var(--space-4) 0 }
+.project-actions h1 { margin-right: auto }
+#projects { padding: var(--space-4) var(--space-3) var(--space-20); flex: 1; container-type: inline-size }
+.grid-group + .grid-group { margin-top: var(--space-24) }
+.grid-group .group-head { margin-bottom: var(--space-12) }
+.grid-group .group-label { font-size: var(--type-section); gap: var(--space-8) }
+.project-grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-16) }
+.project-card {
+  --pad: var(--card-padding);
+  position: relative; flex: 1 1 256px; max-width: 480px; min-width: min(235px, 100%);
+  box-shadow: var(--shadow-card); container-type: inline-size;
+}
+.project-card[data-size=large] { flex-grow: 1.42; max-width: 525px }
+.project-card[data-size=compact] { flex-grow: .77; max-width: 315px }
+.project-card a { color: var(--ink); text-decoration: none }
+.project-card a:hover { color: var(--action); text-decoration: underline }
+.card-head { margin: var(--space-16) var(--space-12) var(--space-18) var(--space-4); gap: var(--space-4) }
+.card-head h2 { flex: 1; min-width: 0; font-size: var(--type-card) }
+.card-head h2 a span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.card-head .mark { width: var(--size-mark-md); height: var(--size-mark-md); border-radius: var(--radius-control) }
+.card-head .mark svg { width: var(--icon-md); height: var(--icon-md) }
+.card-head .availability {
+  font-size: var(--type-caption); border-radius: var(--radius-chip); background: var(--surface-inset); color: var(--ink-muted);
+  padding: var(--space-3) var(--space-6); gap: var(--space-4); white-space: nowrap;
+}
+.card-head .availability.frontier { color: var(--action); background: var(--accent-blue-soft) }
+.card-head .availability.blocked { color: var(--negative); background: var(--negative-soft) }
+.pin { width: var(--size-mini); height: var(--size-mini); color: var(--ink-icon) }
+.pin[aria-pressed=true] { color: var(--action) }
+.pin[aria-pressed=true] svg { fill: var(--accent-blue-soft) }
+.totals { display: grid; grid-template-columns: 1fr 1fr 1.18fr; margin: 0 var(--pad) var(--space-16) }
+.totals a { display: grid; gap: var(--space-4); padding-inline: var(--space-10) }
+.totals a:first-child { padding-left: 0 }
+.totals a:last-child { padding-right: 0 }
+.totals a + a { border-left: var(--row-divider) }
+.totals b { font-size: var(--type-page); font-weight: var(--title-weight); letter-spacing: var(--tracking-heading);
+  line-height: var(--leading-heading); overflow-wrap: anywhere }
+.totals span { font-size: var(--type-meta); color: var(--ink-muted); white-space: nowrap }
+.zero { color: var(--ink-icon) }
+.highlights { margin: 0 var(--pad) var(--space-18); border-top: var(--row-divider) }
+.highlights section { padding-top: var(--space-12) }
+.highlights section > a { color: var(--ink-secondary); font-size: var(--type-meta); font-weight: var(--weight-medium) }
+.highlights section .icon:first-child { color: var(--action) }
+.highlights section:first-child .icon:first-child { color: var(--accent-purple) }
+.highlights .icon:last-child { margin-left: auto }
+.highlights .priority { margin-left: auto; font-size: var(--type-meta) }
+.highlights .priority + .icon { margin-left: 0 }
+.highlights .count { font-size: var(--type-caption); padding: 0 var(--space-4) }
+.highlight-title, .highlights p { margin: var(--space-4) 0 0 var(--space-20); font-size: var(--type-label); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+.highlight-title a { font-weight: var(--weight-medium) }
+.highlight-title.next a { color: var(--action) }
+.progress { margin: var(--space-4) 0 0 var(--space-20); font-size: var(--type-meta); color: var(--ink-muted) }
+.track { flex: 1; height: var(--space-6); background: var(--surface-inset); border-radius: var(--radius-chip); overflow: hidden }
+.track i { display: block; height: 100%; background: var(--plot-blue) }
+.track.finished i { background: var(--plot-positive) }
+.progress .track { max-width: 64px; height: var(--space-4) }
+.progress .track i { background: var(--plot-purple) }
+.stub { position: relative; padding: var(--space-10) var(--pad) var(--space-12); border-top: var(--line) dashed var(--border) }
+.stub::before, .stub::after { content: ""; position: absolute; top: calc(-1 * var(--card-notch));
+  width: var(--card-notch); height: calc(2 * var(--card-notch)); background: var(--canvas); border: var(--panel-border) }
+.stub::before { left: calc(-1 * var(--line)); border-left: none; border-radius: 0 var(--radius-panel) var(--radius-panel) 0 }
+.stub::after { right: calc(-1 * var(--line)); border-right: none; border-radius: var(--radius-panel) 0 0 var(--radius-panel) }
+.size-toggle { position: absolute; top: 0; left: 50%; transform: translate(-50%, -50%); background: var(--surface);
+  color: var(--ink-icon); width: var(--size-control); height: var(--size-mini); flex-direction: column; gap: 0 }
+.size-toggle .icon + .icon { margin-top: calc(-1 * var(--space-10)) }
+.project-card[data-size=large] .size-toggle .icon { transform: rotate(180deg) }
+.project-card[data-size=compact] .highlights { display: none }
+.velocity-head { justify-content: space-between; font-size: var(--type-label); color: var(--ink-body); margin-bottom: var(--space-4) }
+.velocity-head button, .velocity a, .velocity button { font-size: var(--type-meta); color: var(--ink-muted) }
+.velocity { display: grid; grid-template-columns: 1fr 1.1fr; gap: 7% }
+.velocity a, .velocity button { height: 27px; justify-content: space-between }
+.velocity a span:first-child { width: 46px }
+.velocity b { font-weight: var(--title-weight); font-size: var(--type-label); color: var(--ink); letter-spacing: var(--tracking-compact) }
+.manager-tabs { display: flex; margin-bottom: var(--space-12) }
+.manager-tabs button { flex: 1 }
+.manager-items { overflow: auto; max-height: min(47dvh, 450px); margin: var(--space-10) 0 var(--space-16) }
+.manager-items .project-option { border-bottom: var(--row-divider); gap: var(--space-8) }
+.project-option label { min-height: var(--size-touch); flex: 1; cursor: pointer; overflow-wrap: anywhere }
+.project-option .mark { width: var(--size-mark-md); height: var(--size-mark-md) }
+.project-option input { accent-color: var(--action); width: var(--icon-md); height: var(--icon-md); margin-right: var(--space-4) }
+.explain, .card-options, #group-form { display: grid; gap: var(--space-10) }
+.explain p { color: var(--ink-body) }
+#group-form input { margin: var(--space-6) 0 var(--space-10) }
+#group-form .remove-group, .archive-project { margin-right: auto; color: var(--negative) }
+.card-options .segments button { flex: 1; font-size: var(--type-label) }
+.card-options > button { height: var(--size-compact); justify-content: flex-start; padding-inline: var(--space-8);
+  overflow-wrap: anywhere; text-align: left }
+.card-options .position { display: flex; flex-wrap: wrap; gap: var(--space-8); padding-bottom: var(--space-14); border-bottom: var(--panel-border) }
+.position .secondary { flex: 1; white-space: nowrap }
+#toast button { color: inherit; font-weight: var(--title-weight); text-decoration: underline; margin-left: var(--space-8) }
+#toast button:hover { background: none }
+.project-card, .rail-project, .organizing { user-select: none }
+.organizing { cursor: grabbing }
+.moving { opacity: .38 }
+.project-ghost { position: fixed; top: 0; left: 0; z-index: var(--layer-ghost); pointer-events: none;
+  background: var(--surface); box-shadow: var(--shadow-float); opacity: .95 }
+.project-ghost.small { width: max-content !important; min-width: 0; max-width: 240px }
+.project-ghost.small > :not(.card-head), .project-ghost.small .availability, .project-ghost.small .pin { display: none }
+.project-ghost.small .card-head { margin-block: var(--space-6) }
+.rail-project.project-ghost { padding: var(--space-6); font-size: var(--type-label) }
+.rail-project.project-ghost a { display: flex; gap: var(--space-6); align-items: center }
+.receiving { background: var(--surface-selected); border-radius: var(--radius-panel); outline: var(--line-active) dashed var(--action) }
+.rail-project.before, .rail-project.after, .project-card.before, .project-card.after { --marker: var(--line-selection) }
+.rail-project.before { box-shadow: 0 calc(-1 * var(--marker)) var(--action) }
+.rail-project.after { box-shadow: 0 var(--marker) var(--action) }
+.project-card.before { box-shadow: calc(-1 * var(--marker)) 0 var(--action) }
+.project-card.after { box-shadow: var(--marker) 0 var(--action) }
+@container (max-width: 316px) {
+  .project-card[data-size=auto] .highlights { display: none }
+  .card-head { margin-right: var(--space-6) }
+  .card-head h2 { font-size: var(--type-section) }
+  .totals, .highlights { margin-inline: var(--space-12) }
+  .totals a { padding-inline: var(--space-8) }
+  .totals span { font-size: var(--type-caption) }
+  .stub { padding-inline: var(--space-12) }
+  .velocity { gap: 5%; grid-template-columns: 1fr 1.2fr }
+}
+@container (min-width: 317px) {
+  .project-card[data-size=auto] .size-toggle .icon { transform: rotate(180deg) }
+}
+@container (max-width: 260px) {
+  .velocity { gap: 4%; grid-template-columns: 1fr 1.4fr }
+  .velocity a .track { display: none }
+  .totals b { font-size: var(--type-display) }
+  .card-head .availability .icon { display: none }
+  .totals a { padding-inline: var(--space-6) }
+}
+@container (min-width: 841px) and (max-width: 1087px) {
+  .project-grid:has(> :nth-child(4):last-child) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .project-grid:has(> :nth-child(4):last-child) .project-card { max-width: none }
+}
+@media (max-width: 720px) {
+  .project-actions .secondary span, .project-actions .secondary .count { display: none }
+  .project-actions .secondary { padding-inline: var(--space-8) }
+  .project-grid { gap: var(--space-12) }
+  .project-card, .project-card[data-size] { max-width: none }
+  .rail-project .grip { opacity: 1; width: var(--size-compact); height: var(--size-touch) }
+}
+@media (pointer: coarse) {
+  .grip, .rail-project .grip { opacity: 1; width: var(--size-compact); height: var(--size-control) }
+  .grip { -webkit-touch-callout: none; user-select: none }
+}

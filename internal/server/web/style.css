@@ -76,26 +76,16 @@ header { grid-column: 1/-1; background: var(--surface); border-bottom: var(--pan
 #stamp > span { gap: var(--space-6) }
 #rail { min-height: 0; padding: var(--space-8) var(--space-12); background: var(--surface); border-right: var(--panel-border);
   color: var(--ink-secondary); font-size: var(--type-label); overflow: auto; z-index: var(--layer-rail) }
-#rail nav, .rail-group { display: grid; gap: var(--space-2) }
-#rail a, .rail-group summary, .rail-projects > div {
+#rail nav { display: grid; gap: var(--space-2) }
+#rail a {
   display: flex; gap: var(--space-10); align-items: center; padding-inline: var(--space-10);
   border-radius: var(--radius-control); min-height: var(--nav-height); color: inherit; font-weight: var(--weight-medium);
   overflow-wrap: anywhere;
 }
-#rail a:hover, .rail-group summary:hover { background: var(--surface-muted); text-decoration: none }
+#rail a:hover { background: var(--surface-muted); text-decoration: none }
 #rail .icon { color: var(--ink-muted) }
 #rail a[aria-current], #rail a[aria-current] .icon { color: var(--action); background: var(--surface-selected) }
 #rail nav .count { margin-left: auto; background: var(--surface-raised); color: var(--action) }
-.rail-projects { border-top: var(--panel-border); margin-top: var(--space-12); padding-top: var(--space-6) }
-.rail-projects > div { justify-content: space-between; padding-right: 0 }
-.rail-projects > div .square { height: var(--size-mini) }
-.rail-group { margin-top: var(--space-10) }
-.rail-group summary { cursor: pointer; gap: var(--space-6); min-height: var(--nav-group-height); font-size: var(--type-meta) }
-.rail-group summary::-webkit-details-marker { display: none }
-.rail-group .count { padding: 0; background: none; font-weight: var(--weight-regular) }
-#rail .rail-group a { padding-left: var(--space-24); min-height: var(--nav-project-height); font-weight: var(--weight-regular) }
-.rail-group .mark { background: none; width: var(--size-mark-sm); height: var(--size-mark-sm); font-size: var(--type-caption) }
-#rail .rail-group .mark .icon { color: inherit; width: var(--icon-sm); height: var(--icon-sm) }
 .mini { --rail: var(--width-rail-mini) }
 .mini #rail { padding-inline: var(--space-8) }
 .mini #rail nav a { justify-content: center; padding: 0 }
@@ -119,11 +109,6 @@ main { padding: var(--page-start) var(--page-gutter) var(--space-20); overflow: 
 #connect p { margin-top: var(--space-6); font-size: var(--data-size); overflow-wrap: anywhere }
 #connect label { display: block; margin: var(--space-24) 0 var(--space-6); font-weight: var(--title-weight) }
 #connect .actions { margin-top: var(--space-24); justify-content: space-between }
-.chooser { padding: var(--panel-padding) }
-.chooser p { margin-block: var(--space-6) var(--space-16) }
-.project-option { display: flex; align-items: center; padding: var(--space-8); gap: var(--space-12); cursor: pointer; border-bottom: var(--row-divider) }
-.project-option:hover { background: var(--row-hover) }
-.project-option input { margin-left: auto; accent-color: var(--action); width: var(--icon-lg); height: var(--icon-lg) }
 
 .toolbar, .filters, .sort, .control, .query, .tabs, .badge, .decision span, .subject, .ref, .related, .record {
   display: flex; align-items: center; min-width: 0;
