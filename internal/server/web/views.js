@@ -13,7 +13,8 @@ export function rail(ws, page) {
     ['test', 'lab', 'Test', ws?.tickets.filter(t => t.status === 'testing').length],
     ['epics', 'epic', 'Epics'],
     ['books', 'folio', 'Books'],
-    ['runs', 'run', 'Runs', ws?.jobs.attention]
+    ['runs', 'run', 'Runs', ws?.jobs.attention],
+    ['observers', 'pulse', 'Observers']
   ]
   const nav = tabs.map(([key, glyph, label, size]) =>
     `<a href="#${key}" title="${label}" ${key === page ? 'aria-current="page"' : ''}>

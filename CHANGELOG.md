@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Add scoped observer questions, reading evidence and notebook project assignments in Weaver.
 - Add a project-scoped Books list and phase reader for Shuttle hosts advertising `books`.
 - Show Shuttle jobs, execution details, controls, project costs and a latest-attempt board in Weaver Runs.
 - Add an opt-in `tk server --shuttle-url` adapter for Shuttle v2 discovery, run history, queue and questions.

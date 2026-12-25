@@ -791,6 +791,13 @@ Progress uses the selected members of the book's epic, including cross-project
 children. Missing documents and revision mismatches are labeled. The Folio
 artifact and document revision come from the epic when present.
 
+**Observers** lists questions from the Shuttle notebooks the host serves.
+A linked ticket determines the project. After opening Observers, use Settings
+to assign a notebook's unlinked questions to a selected project. Assignments
+stay in this browser, scoped to the Ticket server and Shuttle host. Open the
+source entry for its notebook revision, subject and actions. Missing evidence
+and partial notebook reads remain visible.
+
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list
 or hide them. A ticket shows its criteria, history, parent, members, links and blocking

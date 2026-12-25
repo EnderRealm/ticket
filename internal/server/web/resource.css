@@ -38,3 +38,9 @@
 #detail .book-phase ol { margin-top: var(--space-10) }
 .book-phase li { padding: var(--space-8) 0; border-top: var(--row-divider) }
 .book-phase .metadata { margin-top: var(--space-4) }
+
+#notebook-projects label { display: grid; gap: var(--space-6); margin-block: var(--space-10); overflow-wrap: anywhere }
+#notebook-projects select {
+  width: 100%; height: var(--control-height); font-weight: var(--weight-regular);
+  background: var(--surface); border: var(--panel-border); border-radius: var(--control-radius);
+}

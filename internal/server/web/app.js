@@ -5,6 +5,7 @@ import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
 import {clearChecks, testControls} from './manual.js'
 import {filtered, initialFilters, matches, setPad, workspace} from './model.js'
+import {observers} from './observers.js'
 import {projects, projectControls} from './projects.js'
 import {detail} from './reader.js'
 import {resourceFilters, resourceList, resourceRows, resourceToolbar} from './resource.js'
@@ -22,7 +23,7 @@ const content = $('#page')
 const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
 const phone = matchMedia('(max-width: 720px)')
-const resources = {runs, books}
+const resources = {runs, books, observers}
 const detailPages = ['tickets', 'test', 'epics', ...Object.keys(resources)]
 const pages = ['inbox', 'projects', 'scratch', ...detailPages]
 const filters = {}
@@ -98,14 +99,14 @@ function route(view = history.state) {
   const spec = resources[page]
   board = Boolean(page === 'tickets' || spec?.board) && !focusID && (view?.board ?? (params.get('view') === (spec ? 'board' : 'kanban')))
   if (view?.filters) filters[page] = view.filters
-  else if (spec && (search || focusID || filters[page].ticket)) {
+  else if (spec && !params.has('source') && (search || focusID || filters[page].ticket)) {
     if (search || !focusID) filters[page] = resourceFilters(spec,params)
     else if (ws && !pageRows().result.some(row => row.id === focusID)) filters[page] = defaults(page)
   }
   else if (page === 'inbox' && params.has('ticket')) {
     filters.inbox = {...defaults('inbox'), query:params.get('ticket'), kind:'answer'}
   }
-  else if (detailPages.includes(page) && page !== 'tickets' && search) {
+  else if (!spec && detailPages.includes(page) && page !== 'tickets' && search) {
     filters[page] = {...initialFilters(page), project: new URLSearchParams(search).get('project') || ''}
   }
   else if (page === 'tickets' && search) {
@@ -213,6 +214,7 @@ function attachProviders() {
   if (existing?.scope !== scope) catalogs.set(shuttle.data, {scope})
   ws.catalogs = catalogs.get(shuttle.data)
   ws.shuttle = scopeShuttle(shuttle.data, ws.selection)
+  ws.notebookProjects = ws.shuttle.host ? readLocal('notebookProjects.' + ws.shuttle.host, {}) : {}
   ws.jobs = jobs(ws)
 }
 
@@ -268,6 +270,11 @@ function openSettings() {
     clearRunActions()
     shuttle.configure(origin, token)
     refreshShuttle()
+  }, ws, (host,mapping) => {
+    if (!ws || host !== ws.shuttle.host || !saveLocal('notebookProjects.' + host, mapping)) return
+    ws.notebookProjects = mapping
+    delete ws.catalogs.observers
+    redrawProviders()
   })
 }
 

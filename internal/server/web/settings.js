@@ -1,5 +1,6 @@
 import {icon} from './icons.js'
 import {connect, connected, origin, readPreference, remember, server} from './client.js'
+import {notebookSettings} from './observers.js'
 import {shuttleSettings} from './shuttle.js'
 import {$, button, escape, modal} from './ui.js'
 
@@ -7,7 +8,7 @@ const root = document.documentElement
 const savedTheme = () => readPreference('theme', 'light') === 'dark' ? 'dark' : 'light'
 root.dataset.theme = savedTheme()
 
-export function settings(onChange, shuttle, onShuttle) {
+export function settings(onChange, shuttle, onShuttle, ws, setNotebooks) {
   const address = connected() ? server : readPreference('server', server)
   const dialog = modal('Settings', `<form id="preferences">
     <fieldset><legend>Appearance</legend>
@@ -23,6 +24,7 @@ export function settings(onChange, shuttle, onShuttle) {
       <p>The token stays in this tab until you reload or disconnect.</p>
     </div>
     ${connected() ? shuttleSettings(shuttle) : ''}
+    ${notebookSettings(ws)}
     <p id="new-server" hidden>Weaver will open at this address. Enter its token there.</p>
     <div class="actions">${connected() ? '<button type="button" id="disconnect">Disconnect</button>' : ''}
       <button type="button" data-action="close">Cancel</button>
@@ -52,6 +54,7 @@ export function settings(onChange, shuttle, onShuttle) {
     let away = true
     try { away = origin(url.value) !== server } catch {}
     $('#credential').hidden = away
+    if ($('#notebook-projects')) $('#notebook-projects').hidden = away
     if (shuttleToken) {
       shuttleToken.value = ''
       $('#shuttle-connection').hidden = away
@@ -97,6 +100,15 @@ export function settings(onChange, shuttle, onShuttle) {
       onChange()
       location.assign(next + '/#inbox')
       return
+    }
+    const mapping = {...ws?.notebookProjects}
+    for (const select of form.querySelectorAll('[data-notebook]')) {
+      if (select.value === '-') continue
+      if (select.value) mapping[select.dataset.notebook] = select.value
+      else delete mapping[select.dataset.notebook]
+    }
+    if (ws && JSON.stringify(mapping) !== JSON.stringify(ws.notebookProjects)) {
+      setNotebooks(ws.shuttle.host,mapping)
     }
     if (token.value.trim()) {
       connect(token.value)

@@ -214,6 +214,11 @@ and `GET /api/shuttle/books/<namespace>/<epic>`. Weaver reads documents
 only for the selected epic namespaces, including `_root`, and compares each
 returned book revision with the catalog before showing the phases.
 
+For the `notebook` capability the adapter reads `GET /api/shuttle/observers`,
+`observers/<domain>/<name>/entries` and a named entry below that path.
+Weaver scopes entries before requesting detail. A detail whose revision or
+ticket differs from the notebook listing is marked stale.
+
 ### `GET /api/status`
 
 The current revision, who is asking, and the machine's sync and journal loops.

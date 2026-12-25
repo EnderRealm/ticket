@@ -33,6 +33,7 @@ func WithShuttle(origin string) Option {
 
 var shuttleID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
+var shuttleNotebook = regexp.MustCompile(`^observers/[a-zA-Z0-9_-]{1,64}/[a-zA-Z0-9_-]{1,64}/entries(/[a-zA-Z0-9_-]{1,64})?$`)
 var shuttleBook = regexp.MustCompile(`^books/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+$`)
 var shuttleRun = regexp.MustCompile(`^runs/([A-Za-z0-9-]{1,64})(?:/(answer|resume|stop|fresh|output))?$`)
 var shuttleOutput = regexp.MustCompile(`^segment=[0-9]+&stage=[a-zA-Z0-9_-]+&occurrence=[0-9]+&attempt=[0-9]+$`)
@@ -71,10 +72,10 @@ func shuttlePath(r *http.Request) string {
 		return "/v2/runs?before=" + before
 	}
 	switch resource {
-	case "service", "runs", "queue", "questions", "books":
+	case "service", "runs", "queue", "questions", "books", "observers":
 		return "/v2/" + resource
 	}
-	if shuttleBook.MatchString(resource) {
+	if shuttleBook.MatchString(resource) || shuttleNotebook.MatchString(resource) {
 		return "/v2/" + resource
 	}
 	return ""
