@@ -240,7 +240,7 @@ fieldset button { flex: 1 }
 .actions { justify-content: flex-end; flex-wrap: wrap }
 .actions button:not(.primary) { min-height: var(--control-height); padding-inline: var(--space-8) }
 #disconnect { margin-right: auto; color: var(--negative) }
-.search-results:has(.related, #session-results p) .search-empty { display: none }
+.search-results:has(.related, #session-results p, #knowledge-results p) .search-empty { display: none }
 .search-results h3 { margin-block: var(--space-8) }
 .search-results { height: 55dvh; overflow: auto; margin-top: var(--space-10) }
 #toast:not(:has(button)) { pointer-events: none }

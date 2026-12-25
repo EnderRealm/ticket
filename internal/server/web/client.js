@@ -44,7 +44,8 @@ export function connected() {
 export async function request(operation, body, signal, extraHeaders = {}) {
   const headers = {...extraHeaders, Authorization: 'Bearer ' + token}
   if (body) headers['Content-Type'] = 'application/json'
-  const signals = [connection.signal, AbortSignal.timeout(30000)]
+  const timeout = operation === 'loom/knowledge/review' ? 125000 : 30000
+  const signals = [connection.signal, AbortSignal.timeout(timeout)]
   if (signal) signals.push(signal)
   let response
   try {

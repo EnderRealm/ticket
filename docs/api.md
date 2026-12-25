@@ -247,6 +247,37 @@ adapter returns 503, a malformed selection 400, a failed command or invalid
 report 502. A report is limited to 16 MiB and a request to 25 seconds.
 Nothing in this interface changes Loom's configuration.
 
+### Weaver Loom knowledge
+
+`--loom-bin` also enables the following authenticated POST requests. They
+run as the server user with the host's Loom store and Git configuration.
+Every configured Ticket caller can review knowledge. Loom reads and files
+tickets using the host's `tk` and its own configured credentials.
+
+| Path | JSON request |
+| --- | --- |
+| `/api/loom/knowledge/list` | `{"projects":["ticket","loom"]}`. Universal is included even for an empty selection. |
+| `/api/loom/knowledge/show` | `{"ref":"<path from list>"}` |
+| `/api/loom/knowledge/duplicates` | `{"ref":"<ticket proposal ref>"}` |
+| `/api/loom/knowledge/review` | `{"action":"reject","ref":"<ref>","revision":"<revision from show>"}` |
+
+The ref is an opaque identity. A frontmatter ID may occur more than once.
+Read `complete` on the list and treat all text, including `show`'s full
+`item.body`, as plain text. A review is a single Loom request on stdin,
+up to 2 MiB. `validate`, `reject`, `restore` and `copy_to_universal` take only
+the three fields above. After copying, edit the returned item. `edit` also
+takes `body` with the entire file. `file` takes `check` from `duplicates`
+and either `ticket` (a qualified ID for a note) or `create: true`.
+
+Read the JSON `state` even on HTTP 200. `refused` and `failed` require fresh
+review. For `duplicates_changed` show the new `duplicates` and ask again.
+On a `partial` filing, `ticket.id` identifies the existing write. Re-read
+the proposal and its duplicates, then finish the archive with `filed_as`.
+An `ok` decision stands even if `record.committed` or `record.pushed` is
+false. The read limits above apply, with up to two minutes for review.
+A 502 `loom_unconfirmed` leaves the outcome unknown. Check the item and
+any ticket filing before retrying.
+
 ### `GET /api/status`
 
 The current revision, who is asking, and the machine's sync and journal loops.

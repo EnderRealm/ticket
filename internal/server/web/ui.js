@@ -4,7 +4,7 @@ export const $ = selector => document.querySelector(selector)
 export const escape = value => String(value ?? '').replace(/[&<>"']/g,
   ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]))
 export const title = value => value === 'scratch' ? 'Scratch pad' : value[0].toUpperCase() + value.slice(1)
-export const projectName = project => project === '_root' ? 'Root' : project
+export const projectName = project => project === '_root' ? 'Root' : project === 'universal' ? 'Universal' : project
 export const statuses = ['testing', 'open', 'ready', 'backlog', 'done', 'closed']
 export const terminal = t => ['done', 'closed'].includes(t.status)
 export const routeID = id => id.split('/').map(encodeURIComponent).join('/')

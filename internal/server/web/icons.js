@@ -108,7 +108,7 @@ export function icon(key, size = 16) {
 const customMarks = {
   ticket: ['ticket', 'blue'], warp: ['warp', 'purple'], weft: ['weft', 'berry'],
   storage: ['storage', 'teal'], shuttle: ['shuttle', 'ocean'], loom: ['loom', 'purple'],
-  _root: ['epic', 'neutral'], snag: ['bug', 'rust'], folio: ['folio', 'ocean'],
+  universal: ['globe', 'teal'], _root: ['epic', 'neutral'], snag: ['bug', 'rust'], folio: ['folio', 'ocean'],
   village2: ['V2', 'ocean'], ghostwheel: ['Gw', 'indigo']
 }
 

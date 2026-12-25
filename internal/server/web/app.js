@@ -4,6 +4,7 @@ import {books} from './books.js'
 import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
 import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
+import {knowledge, loadKnowledge} from './knowledge.js'
 import {Loom} from './loom.js'
 import {clearChecks, testControls} from './manual.js'
 import {metrics} from './metrics.js'
@@ -28,7 +29,7 @@ const content = $('#page')
 const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
 const phone = matchMedia('(max-width: 720px)')
-const resources = {runs, books, observers, sessions, activity, metrics}
+const resources = {runs, books, observers, sessions, activity, metrics, knowledge}
 const detailPages = ['tickets', 'test', 'epics', ...Object.keys(resources)]
 const pages = ['inbox', 'projects', 'scratch', ...detailPages]
 const filters = {}
@@ -247,6 +248,50 @@ function redrawProviders() {
   }
 }
 
+async function ensureKnowledge() {
+  const data = ws.loom
+  if (data.state === 'disabled' || data.knowledge) return
+  data.knowledge = {loading:true,rows:[]}
+  try {
+    data.knowledge = await loadKnowledge(ws,loom.controller.signal)
+  } catch (err) {
+    if (data !== ws?.loom) return
+    if (err.kind === 'unauthenticated') return resetConnection(err)
+    data.knowledge = {error:err.message,rows:[]}
+  }
+  if (data !== ws?.loom) return
+  if (page === 'knowledge') redrawProviders()
+  if ($('#workspace-search')) knowledgeResults()
+}
+
+async function knowledgeChanged(result,{ref,openTicket} = {}) {
+  if (result?.local) {
+    const rows = pageRows().result
+    const next = result.skip && rows.find(r => r.state === 'candidate' && !r.skip)
+    if (next) {
+      focusID = selectedID = next.id
+      history.replaceState(null,'',rowLink('knowledge',next.id))
+    } else if (focusID && !rows.some(r => r.id === focusID)) {
+      focusID = selectedID = ''
+      history.replaceState(null,'','#knowledge')
+    }
+    redrawProviders()
+    return
+  }
+  const connection = connectionID
+  const data = ws.loom
+  if (result?.ticket) await refresh(true)
+  if (!ws || connection !== connectionID || page !== 'knowledge') return
+  if (ws.loom === data) delete ws.loom.knowledge
+  ws.loom.review = result
+  if (result?.state === 'ok') toast('Saved in Loom')
+  if (result?.action === 'copy_to_universal') ws.loom.editCopy = result.item?.ref
+  filters.knowledge = defaults('knowledge')
+  history.replaceState(null,'',rowLink('knowledge',result?.item?.ref || ref))
+  if (openTicket) location.hash = ticketLink(result.ticket.id)
+  else route(null)
+}
+
 async function ensureCosts() {
   const data = ws.loom
   if (data.state === 'disabled' || data.costs || !data.projects.length) return
@@ -273,7 +318,7 @@ async function ensureLoom() {
     return
   }
   if (ws?.loom !== data) return
-  if (['sessions','activity','metrics'].includes(page)) redrawProviders()
+  if (['sessions','activity','metrics','knowledge'].includes(page)) redrawProviders()
   if (page === 'runs' && reading) {
     jobEvidence($('#detail'),ws,ws.jobs.all.find(r => r.id === selectedID),{loom,signal:reading.signal})
   }
@@ -376,7 +421,8 @@ function render() {
     return
   }
   ensureJobs()
-  if (['runs','sessions','activity','metrics'].includes(page)) ensureLoom()
+  if (['runs','sessions','activity','metrics','knowledge'].includes(page)) ensureLoom()
+  if (page === 'knowledge') ensureKnowledge()
   if (page === 'metrics' && filters.metrics.provider === 'loom') ensureCosts()
   ensureCatalog(resources[page])
   if (page === 'projects') {
@@ -384,7 +430,7 @@ function render() {
     return
   }
   const f = filters[page]
-  if (f.project && !ws.projects.includes(f.project)) {
+  if (f.project && !ws.projects.includes(f.project) && !(page === 'knowledge' && f.project === 'universal')) {
     content.innerHTML = outsideSelection(f.project)
     return
   }
@@ -512,7 +558,7 @@ function readDetails(item) {
   reading?.abort()
   reading = new AbortController()
   const panel = $('#detail')
-  resources[page].detail(panel,ws,item,{shuttle, loom, refresh, filters:filters[page], mobile:phone.matches, signal:reading.signal})
+  resources[page].detail(panel,ws,item,{shuttle, loom, refresh, knowledgeChanged, filters:filters[page], mobile:phone.matches, signal:reading.signal})
   panel.scrollTop = detailTop
 }
 
@@ -631,6 +677,17 @@ async function markReady(id, control) {
   }
 }
 
+function knowledgeResults() {
+  const query = $('#workspace-search').value
+  const rows = resourceRows(ws,knowledge,{...defaults('knowledge'),query}).slice(0,20)
+  const data = ws.loom.knowledge
+  const state = data?.loading ? 'Reading knowledge…' : data?.issue || data?.error
+  $('#knowledge-results').innerHTML = (rows.length ? '<h3>Knowledge</h3>' : '') +
+    rows.map(r => `<div class="related">${mark(r.project)}
+      <a href="${rowLink('knowledge',r.id)}">${escape(r.title)} · ${escape(r.name)}</a></div>`).join('') +
+    (state ? '<p>' + escape(state) + '</p>' : '')
+}
+
 function sessionResults() {
   const query = $('#workspace-search').value
   const rows = resourceRows(ws,sessions,{...defaults('sessions'),query}).slice(0,20)
@@ -644,8 +701,9 @@ function sessionResults() {
 function search() {
   if (!ws || dialog.open) return
   ensureLoom()
-  modal('Search workspace', `<input id="workspace-search" type="search" aria-label="Search workspace" placeholder="Ticket, session, project or ID" autocomplete="off">
-    <div class="search-results"><div id="ticket-results"></div><div id="session-results"></div><p class="search-empty" role="status">No matching records.</p></div>`)
+  ensureKnowledge()
+  modal('Search workspace', `<input id="workspace-search" type="search" aria-label="Search workspace" placeholder="Ticket, session, knowledge, project or ID" autocomplete="off">
+    <div class="search-results"><div id="ticket-results"></div><div id="session-results"></div><div id="knowledge-results"></div><p class="search-empty" role="status">No matching records.</p></div>`)
   const input = $('#workspace-search')
   input.oninput = () => {
     const found = ws.tickets.filter(t => matches(t, input.value)).sort((a, b) => b.changed.localeCompare(a.changed)).slice(0, 40)
@@ -653,6 +711,7 @@ function search() {
       ${recordTitle(ws, t)}${idButton(t.id)}</div>`).join('')
     $('#ticket-results').innerHTML = tickets ? '<h3>Tickets</h3>' + tickets : ''
     sessionResults()
+    knowledgeResults()
     $('.search-results').scrollTop = 0
   }
   input.oninput()
@@ -763,7 +822,7 @@ const projectAction = projectControls(() => ws, layout => {
   ws = workspace(ws.data, {...ws, layout})
   attachProviders()
   for (const f of Object.values(filters)) {
-    if (f.project && !ws.projects.includes(f.project)) f.project = ''
+    if (f.project && !ws.projects.includes(f.project) && f.project !== 'universal') f.project = ''
   }
   render()
   restoreScroll(view)

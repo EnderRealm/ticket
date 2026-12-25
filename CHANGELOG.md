@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Review Loom knowledge in Weaver, compare conflicts, follow sources and file ticket proposals with duplicate checks and archive recovery.
 - Trace activity intervals and drill into attempt cost and timing by agent and project in Weaver. Preserve partial pricing and sub-cent charges across job summaries.
 - Connect Weaver to optional Loom reports. Follow session delivery, tool use, retries and review verdicts from tickets and jobs.
 - Add scoped observer questions, reading evidence and notebook project assignments in Weaver.

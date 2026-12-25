@@ -13,7 +13,7 @@ export function resourceFilters(spec, params = new URLSearchParams()) {
 export function resourceToolbar(ws, spec, f) {
   const filters = spec.controls(ws, f).map(([key,label,items,glyph]) =>
     control(key,label,[['',label], ...items],f[key],glyph)).join('')
-  return toolbarFrame(ws, spec.label.toLowerCase(), f, filters, spec.sorts)
+  return toolbarFrame(ws, spec.label.toLowerCase(), f, filters, spec.sorts, spec.universal)
 }
 
 export function resourceRows(ws, spec, f, board) {

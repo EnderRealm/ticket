@@ -89,3 +89,21 @@
 .time-axis { position: relative; font-size: var(--type-meta); color: var(--ink-muted); text-align: right }
 .time-axis span:not(:last-child) { position: absolute; transform: translateX(-50%) }
 .time-axis span:first-child { transform: none }
+
+.comparison label, #knowledge-review fieldset { min-width: 0; display: grid; gap: var(--space-8) }
+.comparison label { font-size: var(--type-label); font-weight: var(--title-weight) }
+.comparison select {
+  width: 100%; min-width: 0; border: var(--panel-border); border-radius: var(--control-radius);
+  padding: var(--space-8); background: var(--control-bg); font-weight: var(--weight-regular);
+}
+.comparison .prose, .raw-record .prose {
+  padding: var(--space-10); max-height: 40vh; overflow: auto; background: var(--surface-inset); font-size: var(--data-size);
+}
+.raw-record summary { cursor: pointer; color: var(--action) }
+dialog:has(#knowledge-review) { width: min(650px, 94vw) }
+#knowledge-review { overflow-wrap: anywhere }
+#knowledge-review .choice { display: flex; align-items: center; font-weight: var(--weight-regular) }
+#knowledge-review .duplicate { display: flex; flex-wrap: wrap; gap: var(--space-8); align-items: center; border-top: var(--row-divider); padding-block: var(--space-6) }
+.duplicate > span { flex: 1 1 155px }
+#knowledge-review .actions { flex-wrap: wrap }
+#knowledge-review textarea { font: var(--data-size)/var(--leading-body) var(--font-mono) }

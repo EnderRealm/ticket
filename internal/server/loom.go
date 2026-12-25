@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,7 @@ import (
 	"time"
 )
 
-// WithLoom opts this server into reports from its local Loom installation.
+// WithLoom opts this server into local Loom reports and knowledge review.
 // No request chooses an executable, database or working directory.
 func WithLoom(path string) Option {
 	return func(a *api) error {
@@ -93,6 +94,10 @@ func (a *api) loom(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, kindNotServed, "Loom is not configured on this Ticket server.")
 		return
 	}
+	if r.PathValue("operation") != "" {
+		a.knowledge(w, r)
+		return
+	}
 	var q loomQuery
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	decoder.DisallowUnknownFields()
@@ -106,7 +111,16 @@ func (a *api) loom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	a.serveLoom(w, r, args, nil, q.Projects)
+}
+
+func (a *api) serveLoom(w http.ResponseWriter, r *http.Request, args []string, input []byte, projects []string) {
+	timeout := 25 * time.Second
+	if len(input) > 0 {
+		// The writer can wait 30 seconds on its lock before a filing and push.
+		timeout = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	select {
 	case a.loomSlots <- struct{}{}:
@@ -115,12 +129,16 @@ func (a *api) loom(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusGatewayTimeout, "loom_timeout", "Loom is busy. Retry the report.")
 		return
 	}
-	data, ok := a.loomReport(ctx, args)
+	data, ok := a.loomReport(ctx, args, input)
 	if ok && args[0] == "cost-report" {
-		data, ok = scopeCosts(data, q.Projects)
+		data, ok = scopeCosts(data, projects)
 	}
 	if !ok {
-		writeError(w, http.StatusBadGateway, "loom_unavailable", "Loom could not return this report. Check the server’s Loom installation and summary store.")
+		if len(input) > 0 {
+			writeError(w, http.StatusBadGateway, "loom_unconfirmed", "Loom did not confirm the decision. Reload the record and check any ticket filing before retrying.")
+			return
+		}
+		writeError(w, http.StatusBadGateway, "loom_unavailable", "Loom could not return this report. Check the server’s Loom installation and store.")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -160,9 +178,12 @@ func scopeCosts(data []byte, projects []string) ([]byte, bool) {
 	return scoped, err == nil
 }
 
-func (a *api) loomReport(ctx context.Context, args []string) ([]byte, bool) {
+func (a *api) loomReport(ctx context.Context, args []string, input []byte) ([]byte, bool) {
 	const maxReport = 16 << 20
 	cmd := exec.CommandContext(ctx, a.loomBin, args...)
+	if len(input) > 0 {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	out, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		return nil, false
@@ -177,14 +198,22 @@ func (a *api) loomReport(ctx context.Context, args []string) ([]byte, bool) {
 	if ctx.Err() != nil || !json.Valid(data) {
 		return nil, false
 	}
-	// Session reports distinguish a missing session and an unreadable store
-	// in the JSON they print on exit 1. Never forward command stderr.
+	// Exit 1 can carry a structured refusal, partial filing or missing
+	// report. Never forward command stderr.
 	if exit != nil {
 		var status struct {
 			State string `json:"state"`
 		}
-		if cmd.ProcessState.ExitCode() != 1 || json.Unmarshal(data, &status) != nil ||
-			(status.State != "not_found" && status.State != "unavailable") {
+		if cmd.ProcessState.ExitCode() != 1 || json.Unmarshal(data, &status) != nil {
+			return nil, false
+		}
+		switch status.State {
+		case "not_found", "unavailable":
+		case "refused", "failed", "partial":
+			if args[0] != "knowledge" {
+				return nil, false
+			}
+		default:
 			return nil, false
 		}
 	}

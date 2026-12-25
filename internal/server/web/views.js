@@ -20,6 +20,7 @@ export function rail(ws, page) {
     ['Quality'],
     ['test', 'lab', 'Test', ws?.tickets.filter(t => t.status === 'testing').length],
     ['observers', 'pulse', 'Observers'],
+    ['knowledge', 'bulb', 'Knowledge'],
     ['Operations'],
     ['metrics', 'bars', 'Metrics']
   ]
@@ -57,8 +58,8 @@ export function toolbar(ws, page, f) {
       ${control('priority', 'Priority', priorities, f.priority, 'priority')}`, sorts.map(key => [key, sortLabels[key]]))
 }
 
-export function toolbarFrame(ws, label, f, filters, options) {
-  const projectOptions = [['', 'All selected'], ...ws.projects.map(p => [p, projectName(p)])]
+export function toolbarFrame(ws, label, f, filters, options, universal = false) {
+  const projectOptions = [['', 'All selected'], ...(universal ? [['universal','Universal']] : []), ...ws.projects.map(p => [p, projectName(p)])]
   return `<div class="toolbar">
     ${control('project', 'Project', projectOptions, f.project, 'folder')}
     <label class="query">${icon('search')}<input id="query" type="search" autocomplete="off"

@@ -822,6 +822,21 @@ Time is summed stage processing for jobs and invocation to commit for Loom.
 Costs and times with incomplete coverage carry a separate count. A zero is
 a measured value. The time filter uses the start of a job or invocation.
 
+**Knowledge** uses the same `--loom-bin` option. With a Loom version that
+supports `knowledge list`, `show`, `duplicates` and `review`, authenticated
+Ticket clients can read and change the host’s knowledge store. Loom commits
+and pushes confirmed decisions using the host’s Git configuration. Filing
+also uses `tk` on the host’s `PATH`. That command needs to point to the same
+Ticket service for the resulting ticket to open in Weaver.
+
+Choose a project or Universal, search the workspace, compare a candidate with
+a validated item and open its evidence. Skip applies only to that revision
+in this browser. Validate, reject, restore, edit or copy to Universal after
+review. For a ticket proposal, review the duplicate check and choose an
+existing ticket or a new backlog ticket. If the ticket lands but archiving
+fails, reload and check again. **Finish archive** keeps the original ticket
+and the text it was filed with.
+
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list
 or hide them. A ticket shows its criteria, history, parent, members, links and blocking

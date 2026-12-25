@@ -86,7 +86,7 @@ func init() {
 	serverCmd.Flags().String("listen", "", "loopback address to serve on, e.g. 127.0.0.1:7600 (required)")
 	serverCmd.Flags().String("clients", "", "clients file naming every caller by token hash, mode 0600 (required)")
 	serverCmd.Flags().String("shuttle-url", "", "enable Weaver Shuttle v2 at this HTTP(S) origin, using a separate token from Settings")
-	serverCmd.Flags().String("loom-bin", "", "enable Weaver reports from this absolute Loom executable path on the Loom server")
+	serverCmd.Flags().String("loom-bin", "", "enable Loom reports and knowledge review using this absolute path to the Loom executable")
 	serverCmd.MarkFlagRequired("listen")
 	serverCmd.MarkFlagRequired("clients")
 	rootCmd.AddCommand(serverCmd)
