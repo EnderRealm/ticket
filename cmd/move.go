@@ -9,11 +9,12 @@ import (
 )
 
 var moveCmd = &cobra.Command{
-	Use:   "move <id> <project|repo-path>",
-	Short: "Move a ticket to another project's ticket store",
-	Long: "Move a ticket to another project's store in the central store. " +
+	Use:   "move <id> <project|_root|repo-path>",
+	Short: "Move a ticket to another project's ticket store or to Root",
+	Long: "Move a ticket to another project's store in the central store, or to Root (_root), which has no repository. " +
 		"The target's shape says which form it is. With no path separator it is a project name, " +
-		"which has to be registered: a directory ./loom is written with the separator, never as loom. " +
+		"which has to be registered, or _root, which 'tk activate' has to have turned on. " +
+		"A directory ./loom is written with the separator, never as loom. " +
 		"With a separator, or as . or .., it is a path, which has to be a directory and the exact " +
 		"checkout the config records for a project, symlinks resolved; a subdirectory or linked " +
 		"worktree of a checkout owns nothing, so name the project instead. " +

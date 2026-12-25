@@ -257,10 +257,13 @@ func ResolveStoreForRepo(repoDir string) (*FileStore, bool, error) {
 // ResolveStoreForRepo does.
 //
 // The argument's shape decides what it is; no rule falls back to another. With
-// no path separator, and not "." or "..", it is a project name and has to be a
-// registered one. Anything else is a path: it has to exist, be a directory, and
-// be the exact directory a config entry names, symlinks resolved. So a
-// subdirectory or linked worktree of a checkout owns nothing, and is refused.
+// no path separator, and not "." or "..", it is a name and has to be a registered
+// project or Root, which is never registered; whether Root takes the write is the
+// catalog guard's call, made at the write. Any other namespace is refused, though
+// ResolveStoreForNamespace would open it. Anything else is a path: it has to exist,
+// be a directory, and be the exact directory a config entry names, symlinks
+// resolved. So a subdirectory or linked worktree of a checkout owns nothing, and
+// is refused.
 // That refusal names the project rather than pointing at `tk init`: run in a
 // linked worktree, init repoints the project's registered path at the worktree,
 // and in a subdirectory it either does the same or changes nothing.
@@ -293,6 +296,10 @@ func ResolveMoveDestination(target string) (*FileStore, bool, error) {
 	// ValidName is exactly the shape test once "" is out: no separator, not "."
 	// or "..".
 	if project.ValidName(target) {
+		if project.IsRoot(target) {
+			store, err := ResolveStoreForNamespace(target)
+			return store, false, err
+		}
 		// CentralRegistered rather than a config path: a registered project needs
 		// no checkout on this machine to receive a ticket.
 		if !project.CentralRegistered(cfg, target) {

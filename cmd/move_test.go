@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -473,6 +475,90 @@ func TestMoveByNameRefusesASymlinkedProjectDir(t *testing.T) {
 	f.assertNothingMoved(t, stdout)
 	if landed, _ := filepath.Glob(filepath.Join(outside, "*.md")); len(landed) != 0 {
 		t.Errorf("wrote through the link: %v", landed)
+	}
+}
+
+// Root is never registered, but it is a namespace of the store, so the bare name
+// is a target like a registered project's.
+func TestMoveToRoot(t *testing.T) {
+	f := newMoveFixture(t)
+	root := filepath.Join(f.home, "central")
+	activateRoot(t, root)
+
+	stdout, stderr, err := captureMove(t, ticket.FormatNamespacedID("mv-from", moveProbe), project.RootNamespace)
+	if err != nil {
+		t.Fatalf("runMove: %v", err)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want nothing: Root is not an unregistered project", stderr)
+	}
+
+	copied := onlyTicket(t, ticket.NewProjectFileStore(filepath.Join(root, "tickets", project.RootNamespace), project.RootNamespace))
+	ns, bare := ticket.ParseNamespacedID(copied.ID)
+	if bare == moveProbe {
+		t.Errorf("Root holds the ticket as %s, want a new ID", copied.ID)
+	}
+	if ns != "" && ns != project.RootNamespace {
+		t.Errorf("Root holds %s, want an ID in %s", copied.ID, project.RootNamespace)
+	}
+	newID := ticket.FormatNamespacedID(project.RootNamespace, bare)
+	if want := "Moved " + moveProbe + " -> " + newID + "\n"; stdout != want {
+		t.Errorf("stdout = %q, want %q", stdout, want)
+	}
+	if want := "Item " + moveProbe; copied.Title != want {
+		t.Errorf("Root ticket title = %q, want %q", copied.Title, want)
+	}
+	if len(copied.Notes) != 1 || !contains(copied.Notes[0].Text, "Moved from "+moveProbe) {
+		t.Errorf("Root ticket notes = %+v, want one naming %s", copied.Notes, moveProbe)
+	}
+
+	orig := onlyTicket(t, f.src)
+	if orig.Status != ticket.StatusClosed {
+		t.Errorf("source status = %q, want %q", orig.Status, ticket.StatusClosed)
+	}
+	if len(orig.Notes) != 1 || !contains(orig.Notes[0].Text, "Moved to "+newID) {
+		t.Errorf("source notes = %+v, want one naming %s", orig.Notes, newID)
+	}
+}
+
+// Resolving Root as a target does not activate it: the write boundary refuses
+// the move for the reason it refuses a create there.
+func TestMoveToRootRefusedWithoutCatalog(t *testing.T) {
+	const notRequiring = "namespaces:\n  mv-from: {kind: project}\n  mv-to: {kind: project}\n"
+	for _, tc := range []struct{ name, catalog string }{
+		{"no catalog", ""},
+		{"catalog not requiring root-namespace", notRequiring},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMoveFixture(t)
+			root := filepath.Join(f.home, "central")
+			if tc.catalog != "" {
+				if err := os.WriteFile(ticket.CatalogPath(root), []byte(tc.catalog), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			projectFlag = project.RootNamespace
+			createErr := runCreateQuiet(t, "An idea", "")
+			projectFlag = ""
+			if !errors.Is(createErr, ticket.ErrRootNotActivated) {
+				t.Fatalf("create in _root = %v, want ErrRootNotActivated", createErr)
+			}
+			// The create names its own operation ahead of the refusal; the
+			// refusal is what the two share.
+			refusal := errors.Unwrap(createErr).Error()
+			before := snapshotTree(t, root)
+
+			stdout, _, err := captureMove(t, moveProbe, project.RootNamespace)
+			if err == nil || !strings.HasSuffix(err.Error(), refusal) {
+				t.Errorf("runMove = %v, want the refusal a Root create gets: %s", err, refusal)
+			}
+			f.assertNothingMoved(t, stdout)
+			assertTreeUnchanged(t, "refused move", root, before)
+			if _, err := os.Stat(filepath.Join(root, "tickets", project.RootNamespace)); !os.IsNotExist(err) {
+				t.Errorf("a refused move left a %s directory behind: %v", project.RootNamespace, err)
+			}
+		})
 	}
 }
 

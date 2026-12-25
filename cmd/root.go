@@ -41,7 +41,7 @@ Creating & Editing:
   detach <id>            Remove a before or after attachment
   claim <id> --owner <o> Claim a ticket for a bounded time (--ttl, default 2h)
   release <id> --owner   Release an owner's claim on a ticket
-  move <id> <project>    Move an isolated leaf ticket to another project
+  move <id> <project>    Move an isolated leaf ticket to a project or _root
   delete <id>...         Delete tickets
 
 Dependencies & Links:
