@@ -1,13 +1,12 @@
-import {readLocal} from './client.js'
 import {directory, matchesStatus} from './directory.js'
 import {projectName, terminal} from './ui.js'
 
-export function workspace(data, asOf = Date.now(), saved = readLocal('directory', null)) {
+export function workspace(data, {asOf = Date.now(), layout: saved, selected, later: deferred} = {}) {
   if (!data?.snapshot || !Array.isArray(data.namespaces) || !Array.isArray(data.tickets) ||
       typeof data.complete !== 'boolean') {
     throw new Error('This server did not return a Weaver dashboard.')
   }
-  const layout = directory(data.namespaces, saved, readLocal('selected', null))
+  const layout = directory(data.namespaces, saved, selected)
   const selection = new Set(layout.selected)
   const active = new Set(data.namespaces.filter(p => !layout.archived.includes(p)))
   const groups = layout.groups.map(({name, projects}) => ({name, projects: projects.filter(p => active.has(p))}))
@@ -23,7 +22,7 @@ export function workspace(data, asOf = Date.now(), saved = readLocal('directory'
     })
   }
   const tickets = Array.from(records.values()).filter(t => selection.has(t.project))
-  const later = new Set(readLocal('later', []))
+  const later = new Set(deferred)
   const decisions = []
   for (const ticket of tickets) {
     if (terminal(ticket) || ticket.type === 'epic') continue
@@ -45,6 +44,7 @@ export const initialFilters = page => ({
 })
 
 export function matches(t, query) {
+  if (!query) return true
   const text = [t.id, t.title, projectName(t.project), t.question, ...(t.tags || [])].join(' ').toLowerCase()
   return query.toLowerCase().trim().split(/\s+/).every(word => text.includes(word))
 }

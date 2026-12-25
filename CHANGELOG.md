@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Weaver's ticket explorer supports keyboard navigation, linked history and relationships, and a separate ID column on wide screens. Opening related tickets preserves the previous list and scroll position for Back. The dashboard now includes revisions for finished tickets too.
 - Weaver project cards show readiness, ticket counts, seven-day velocity, epic progress and frontier links. The grid and rail share named groups, drag ordering and browser-local selection, sizing and archiving.
 - `tk server` serves Weaver at `/` with a ticket Inbox, selected projects, search, linked ticket details and light and dark themes. The authenticated `GET /api/dashboard` returns ticket summaries, frontier and blocker state, and manual check counts from one snapshot.
 - A `tk server` client marked `delegate: true` in the clients file may pass a `source` on a write over `/api`, `/mcp` and `/api/verification_reports`, and the write is recorded as `<caller>/<source>` in the mutation log, action receipts and a test's or mark's `by`, so one client can write for many actors. A `source` from any other caller is still refused with `400`, as is a delegate's blank or non-string one. The start is refused when `delegate` is not `true` or `false`, is `true` on the owner, or another client's name begins with `<delegate>/`.

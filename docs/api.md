@@ -170,7 +170,7 @@ are omitted.
 | `blocked` | Open or ready work with an unresolved dependency or a `waiting_on` value. |
 | `parent` | Qualified parent of a valid member. |
 | `has_criteria`, `test_count` | Whether any criteria parsed and the number marked for a person on a nonterminal ticket. |
-| `revision` | Opaque version of a nonterminal record, for recognizing changed decisions. |
+| `revision` | Opaque ticket version. Compare with `ticket_show`’s `precondition` before showing the detail alongside its summary. |
 
 Use `POST /api/ticket_show` with the qualified ID for text, notes and the current
 write precondition. A partial view can still contain usable records.

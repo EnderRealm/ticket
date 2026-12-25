@@ -1,7 +1,7 @@
 import {archive, move, percent, pin, summaries} from './directory.js'
 import {icon, mark} from './icons.js'
 import {bindDrag} from './project-drag.js'
-import {$, button, count, empty, escape, modal, priority, projectName, ticketLink, toast} from './ui.js'
+import {$, button, count, empty, escape, modal, priority, projectName, recordTitle, ticketLink, toast} from './ui.js'
 
 const sizes = [['auto', 'Auto'], ['compact', 'Compact'], ['large', 'Large']]
 const metrics = [['backlog', 'Backlog'], ['ready', 'Ready'], ['testing', 'Needs testing']]
@@ -47,7 +47,7 @@ function drill(p, status = '') {
   return '#tickets?project=' + encodeURIComponent(p) + '&amp;status=' + status
 }
 
-function highlights(g) {
+function highlights(g, ws) {
   const epic = g.epic
   const progress = g.members ? percent(g.complete, g.members) : '0%'
   const fallback = g.blocked ? ['blocked', 'View blocked tickets'] : g.testing ?
@@ -55,13 +55,13 @@ function highlights(g) {
   return `<div class="highlights">
     <section><a href="${epic ? ticketLink(epic.id) : drill(g.project) + '&amp;type=epic'}">
       ${icon('epic')}Active epics ${count(g.epics)} ${icon('right', 14)}</a>
-      ${epic ? `<div class="highlight-title"><a href="${ticketLink(epic.id)}">${escape(epic.title)}</a></div>
+      ${epic ? `<div class="highlight-title">${recordTitle(ws, epic)}</div>
         <div class="progress"><span class="track"><i style="width:${progress}"></i></span>${g.complete} of ${g.members} selected children finished</div>`
         : '<p>No active epics</p>'}</section>
     <section><a href="${drill(g.project, g.next ? 'frontier' : fallback[0])}">
       ${icon(g.next ? 'ready' : 'nofront')}${g.next ? 'Frontier ' + count(g.frontier) + priority(g.next) : 'No frontier'} ${icon('right', 14)}</a>
       <div class="highlight-title next">${g.next ?
-        `<a href="${ticketLink(g.next.id)}">${escape(g.next.title)}</a>` :
+        recordTitle(ws, g.next) :
         `<a href="${drill(g.project, fallback[0])}">${fallback[1]}</a>`}</div></section>
   </div>`
 }
@@ -98,7 +98,7 @@ function card(ws, g) {
     </div>
     <div class="totals">${metrics.map(([key, label]) => `<a href="${drill(p, key)}">
       <b class="${g[key] ? '' : 'zero'}">${g[key]}</b><span>${label}</span></a>`).join('')}</div>
-    ${highlights(g)}
+    ${highlights(g, ws)}
     <div class="stub"><button class="size-toggle" data-action="project-toggle" data-value="${key}"
       aria-label="Toggle card size for ${name}" title="Toggle card size">${icon('down')}${icon('down')}</button>
       <div class="velocity-head"><strong>Velocity</strong>

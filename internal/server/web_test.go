@@ -13,7 +13,7 @@ import (
 func TestWeaverShell(t *testing.T) {
 	root, ms := fixture(t)
 	srv := start(t, root, ms)
-	for _, path := range []string{"/", "/web/app.js", "/web/style.css", "/web/tokens.css"} {
+	for _, path := range []string{"/", "/web/app.js", "/web/reader.js", "/web/style.css", "/web/tokens.css"} {
 		code, body := request(t, http.MethodGet, srv.url+path, "", nil)
 		if code != http.StatusOK || len(body) == 0 || bytes.Contains(body, []byte("loom/l-0003")) {
 			t.Errorf("GET %s returned %d, %d bytes", path, code, len(body))
@@ -34,6 +34,9 @@ func TestWeaverShell(t *testing.T) {
 
 func TestWeaverDashboard(t *testing.T) {
 	root, ms := fixture(t)
+	if err := ms.Create(mk("loom/finished-1000", ticket.TypeFeature, ticket.StatusDone, "")); err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []string{"warp/same-1234", "loom/same-1234"} {
 		item := mk(id, ticket.TypeFeature, ticket.StatusTesting, "_root/idea-0001")
 		item.Body = "\n## Description\n\nOnly visible in detail.\n\n## Acceptance Criteria\n\n- Visible\n  test: Check the screen.\n- Reviewed\n"
@@ -78,6 +81,11 @@ func TestWeaverDashboard(t *testing.T) {
 		}
 		if !byID["loom/l-0003"].Frontier || !byID["loom/l-0004"].Blocked || byID["loom/l-0004"].Frontier {
 			t.Fatalf("frontier and dependency state: %+v", byID)
+		}
+		finished := byID["loom/finished-1000"]
+		shown := mustPost(t, srv.url, token, "ticket_show", map[string]any{"id": finished.Ticket.ID})
+		if finished.Revision == "" || finished.Revision != shown["precondition"] {
+			t.Fatal("finished ticket cannot be checked against its detail revision")
 		}
 		for _, id := range []string{"warp/same-1234", "loom/same-1234"} {
 			got := byID[id]

@@ -52,6 +52,10 @@ export function prose(text, records, project) {
   return result + escape(text.slice(last))
 }
 
+export function recordTitle(ws, ticket) {
+  return `<span class="record-title"><a href="${ticketLink(ticket.id)}" aria-label="Open ${escape(ticket.title)}"></a>${prose(ticket.title, ws.records, ticket.project)}</span>`
+}
+
 export function control(key, label, options, current, glyph) {
   const chosen = options.find(([value]) => value === current) || options[0]
   return `<label class="control">${icon(glyph, 15)}<span>${escape(chosen[1])}</span>${icon('down', 14)}

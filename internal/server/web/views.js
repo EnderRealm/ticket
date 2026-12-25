@@ -1,5 +1,6 @@
 import {icon, mark} from './icons.js'
 import {metricFilters} from './directory.js'
+import {typeLabel} from './reader.js'
 import {projectRail} from './projects.js'
 import {age, badge, button, control, count, empty, escape, idButton, priority, projectName, prose, stamp, statuses, ticketLink, title} from './ui.js'
 
@@ -50,7 +51,9 @@ export function toolbar(ws, page, f) {
 function heading(f, key, label = sortLabels[key]) {
   const direction = f.direction === 1 ? 'asc' : 'desc'
   const arrow = f.sort === key ? icon(direction, 14) : ''
-  return `<button class="col-${key}" data-action="sort" data-value="${key}">${label}${arrow}</button>`
+  const order = f.sort === key ? (f.direction === 1 ? ', ascending' : ', descending') : ''
+  return `<button class="col-${key}" data-action="sort" data-value="${key}"
+    aria-label="Sort by ${label}${order}">${label}${arrow}</button>`
 }
 
 function subject(ws, ticket, text) {
@@ -91,41 +94,17 @@ export function inbox(ws, rows, filters) {
 }
 
 export function tickets(ws, rows, filters, selected) {
-  return `<div class="panel scroll list ticket-list">
+  return `<div class="panel scroll list ticket-list${filters.project ? ' single' : ''}">
     <div class="columns ticket-line">
-      ${heading(filters, 'title', 'Ticket')}${heading(filters, 'id')}${heading(filters, 'status')}
-      ${heading(filters, 'priority')}${heading(filters, 'changed')}
+      ${heading(filters, 'id')}${heading(filters, 'title', 'Ticket')}${heading(filters, 'status')}
+      ${heading(filters, 'priority')}${heading(filters, 'type')}${heading(filters, 'changed')}
     </div>
     ${rows.map(t => `<div class="record ticket-line" data-id="${escape(t.id)}" ${t.id === selected ? 'aria-current="true"' : ''}>
-      ${opener(t)}${subject(ws, t, t.title)}<span class="col-id">${idButton(t.id)}</span>
-      ${badge(t.status)}${priority(t)}<time title="${stamp(t.changed)}">${age(t.changed)}</time>
+      ${opener(t)}<span class="col-id">${idButton(t.id)}</span>${subject(ws, t, t.title)}
+      ${badge(t.status)}${priority(t)}${typeLabel(t.type)}
+      <time title="${stamp(t.changed)}">${new Date(t.changed).toLocaleDateString(undefined, {month:'short', day:'numeric'})}</time>
     </div>`).join('')}
   </div>`
-}
-
-export function detail(ws, t, record) {
-  const section = (heading, value) => value ? `<section><h3>${heading}</h3>
-    <div class="prose">${prose(value.trim(), ws.records, t.project)}</div></section>` : ''
-  const info = `<div class="reader-top">${idButton(t.id)}
-      ${button('url', 'Copy ticket link', 'link', t.id)}${button('dismiss', 'Close details', 'close')}</div>
-    <h2>${prose(t.title, ws.records, t.project)}</h2>
-    <div class="metadata">${badge(t.status)}${t.blocked ? badge('blocked') : t.frontier ? badge('frontier','On frontier') : ''}
-      ${priority(t)} · ${escape(title(t.type))} · ${stamp(t.changed)}</div>`
-  if (!record) return info + '<p role="status">Loading ticket…</p>'
-  const links = (heading, ids) => {
-    const visible = ids.map(id => ws.records.get(id)).filter(x => x && ws.selection.has(x.project))
-    if (!visible.length) return ''
-    return `<section><h3>${heading}</h3>${visible.map(item =>
-      `<div class="related"><a href="${ticketLink(item.id)}">${escape(item.title)}</a>${idButton(item.id)}</div>`).join('')}</section>`
-  }
-  const qualify = ref => ref.includes('/') ? ref : t.project + '/' + ref
-  return info + section('Question', record.question) + section('Waiting on', record.waiting_on) +
-    section('Description', record.description) + section('Design', record.design) +
-    section('Acceptance criteria', record.acceptance_criteria) + section('Test results', record.test_results) +
-    links('Parent epic', t.parent ? [t.parent] : []) +
-    links('Members', t.type === 'epic' ? ws.tickets.filter(x => x.parent === t.id).map(x => x.id) : []) +
-    links('Dependencies', record.deps.map(qualify)) + links('Linked tickets', record.links.map(qualify)) +
-    (record.notes || []).map(n => section(stamp(n.timestamp), n.text)).join('')
 }
 
 export function noMatches(ws, page) {

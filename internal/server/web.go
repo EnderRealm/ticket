@@ -64,7 +64,7 @@ func (a *api) dashboard(w http.ResponseWriter, r *http.Request) {
 			// A duplicate qualified ID is reported in the diagnostics.
 			continue
 		}
-		row := dashboardRow{Ticket: ticketmcp.Summary(t), Frontier: frontier[t.ID]}
+		row := dashboardRow{Ticket: ticketmcp.Summary(t), Frontier: frontier[t.ID], Revision: t.Precondition()}
 		if t.Status == ticket.StatusOpen || t.Status == ticket.StatusReady {
 			row.Blocked = snap.IsBlocked(t.ID) || ticket.WaitingOn(t) != ""
 		}
@@ -74,7 +74,6 @@ func (a *api) dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		switch t.Status {
 		case ticket.StatusBacklog, ticket.StatusReady, ticket.StatusTesting, ticket.StatusOpen:
-			row.Revision = t.Precondition()
 			criteria := ticket.ParseCriteria(ticket.AcceptanceCriteria(t.Body))
 			row.HasCriteria = len(criteria) > 0
 			for _, criterion := range criteria {

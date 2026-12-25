@@ -2,8 +2,9 @@ import {connect, connected, readLocal, request, saveLocal, server} from './clien
 import {icon, mark} from './icons.js'
 import {filtered, initialFilters, matches, workspace} from './model.js'
 import {projects, projectControls} from './projects.js'
+import {detail} from './reader.js'
 import {settings} from './settings.js'
-import {$, button, copy, count, empty, escape, idButton, modal, stamp, ticketLink, title} from './ui.js'
+import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, stamp, ticketLink, title} from './ui.js'
 import * as views from './views.js'
 
 const content = $('#page')
@@ -13,8 +14,11 @@ const phone = matchMedia('(max-width: 720px)')
 const pages = ['inbox', 'projects', 'tickets']
 const filters = {inbox: initialFilters('inbox'), tickets: initialFilters('tickets')}
 let ws, updated, error, loading = false, page = 'inbox', focusID = ''
-let refreshing, reading
-let visible = 100
+let refreshing, reading, loaded
+const batch = 100
+let start = 0, end = batch
+let selectedID = '', listTop = 0, detailTop = 0
+let connectionID
 let dock = readLocal('details', 'right')
 let lastData
 
@@ -31,32 +35,66 @@ function updateRail(expanded) {
   $('#toggle').setAttribute('aria-expanded', expanded)
 }
 
-function route() {
+function viewState() {
+  const list = $('.list')
+  if (list?.clientHeight) listTop = list.scrollTop
+  const panel = $('#detail')
+  if (panel) detailTop = panel.scrollTop
+  return {connectionID, page, filters: filters[page], selectedID, start, end,
+    listTop, detailTop, projectsTop: $('#projects')?.scrollTop}
+}
+
+function rememberView() {
+  if (ws) history.replaceState(viewState(), '')
+}
+
+function restoreScroll(view) {
+  if (!view) return
+  if ($('#projects')) $('#projects').scrollTop = view.projectsTop || 0
+  if ($('.list')) $('.list').scrollTop = view.listTop
+  if ($('#detail') && selectedID === view.selectedID) {
+    $('#detail').dataset.restore = view.detailTop
+    $('#detail').scrollTop = view.detailTop
+  }
+}
+
+function route(view = history.state) {
+  loaded = undefined
   const [path, search = ''] = location.hash.slice(1).split('?')
   const [dest, ...parts] = path.split('/')
   page = pages.includes(dest) ? dest : 'inbox'
   try {
     focusID = page === 'tickets' ? decodeURIComponent(parts.join('/')) : ''
   } catch {
-    focusID = ''
+    // A malformed reference must go through the missing-record path.
+    focusID = parts.join('/')
   }
-  if (page === 'tickets' && search) {
+  if (!ws || view?.connectionID !== connectionID || view?.page !== page) view = null
+  if (view?.filters) filters[page] = view.filters
+  else if (page === 'tickets' && search) {
     const params = new URLSearchParams(search)
     filters.tickets = {...initialFilters('tickets'), project: params.get('project') || '',
       status: params.get('status') ?? 'current', type: params.get('type') || ''}
+  } else if (ws && page === 'tickets' && filters.tickets.project && !ws.projects.includes(filters.tickets.project)) {
+    filters.tickets = initialFilters('tickets')
   }
   if (ws && focusID && ws.records.has(focusID)) {
-    if (dock === 'hidden') dock = 'right'
+    if (!view && dock === 'hidden') dock = 'right'
     const f = filters.tickets
     if (!filtered(ws, 'tickets', f).result.some(t => t.id === focusID)) {
       filters.tickets = {...initialFilters('tickets'), status: ''}
     }
   }
-  visible = 100
+  start = view?.start || 0
+  end = view?.end || batch
+  selectedID = focusID || view?.selectedID || ''
+  listTop = view?.listTop || 0
+  detailTop = view?.detailTop || 0
   if (dialog.open) dialog.close()
   if (narrow.matches) updateRail(false)
   document.title = title(page) + ' · Weaver'
   render()
+  restoreScroll(view)
   if (ws && location.hash === '#projects/manage') {
     history.replaceState(null, '', '#projects')
     projectAction('project-manager')
@@ -67,7 +105,7 @@ function header() {
   $('#search').disabled = !ws
   $('#refresh').disabled = loading || !connected()
   $('#refresh').classList.toggle('loading', loading)
-  $('#stamp').innerHTML = ws ? `<b>tk ${escape(ws.data.version)}</b>
+  $('#stamp').innerHTML = ws ? `<b title="tk ${escape(ws.data.version)}">tk ${escape(ws.data.version)}</b>
     <span title="${escape(updated.toLocaleString())}">${icon('clock', 14)}
       <span>Last updated</span> ${stamp(updated)}</span>` : ''
   $('#rail').innerHTML = views.rail(ws, page)
@@ -89,37 +127,34 @@ async function refresh() {
   try {
     const data = await request('dashboard', undefined, current.signal)
     if (current !== refreshing) return
-    ws = workspace(data)
+    ws = workspace(data, {
+      layout: readLocal('directory', null), selected: readLocal('selected', null), later: readLocal('later', [])
+    })
     updated = new Date()
   } catch (err) {
     if (err.name === 'AbortError' || current !== refreshing) return
     error = err
-    if (err.kind === 'unauthenticated') {
-      connect('')
-      ws = undefined
-      reading?.abort()
-      if (dialog.open) dialog.close()
-    }
+    if (err.kind === 'unauthenticated') resetConnection(err)
   } finally {
     if (current === refreshing) {
       loading = false
       if (ws && ws.data === lastData) header()
-      else {
-        const position = $('.list')?.scrollTop || 0
-        const detailPosition = $('#detail')?.scrollTop || 0
-        route()
-        if ($('.list')) $('.list').scrollTop = position
-        if ($('#detail')) $('#detail').scrollTop = detailPosition
-      }
+      else route(lastData && ws ? viewState() : null)
     }
   }
 }
 
-function resetConnection() {
+function resetConnection(reason) {
+  if (reason) {
+    connect('')
+    if (dialog.open) dialog.close()
+  }
   $('#toast').hidden = true
   refreshing?.abort()
   reading?.abort()
-  refreshing = ws = lastData = error = undefined
+  refreshing = ws = lastData = loaded = undefined
+  error = reason
+  connectionID = performance.timeOrigin + performance.now()
   loading = false
   filters.inbox = initialFilters('inbox')
   filters.tickets = initialFilters('tickets')
@@ -195,37 +230,54 @@ function results() {
     dest.innerHTML = tabs + views.noMatches(ws, page)
     return
   }
-  const index = inbox ? 0 : Math.max(0, all.findIndex(t => t.id === focusID))
-  visible = Math.max(visible, index + 1)
+  const index = inbox ? 0 : Math.max(0, all.findIndex(t => t.id === selectedID))
+  if (index < start || index >= end) {
+    start = Math.floor(index / batch) * batch
+    end = start + batch
+  }
   const selected = all[index]
+  if (selectedID !== selected.id) detailTop = 0
+  selectedID = selected.id
   const details = !inbox && (phone.matches ? Boolean(focusID) : dock !== 'hidden')
-  const list = all.slice(0, visible)
+  const list = all.slice(start, end)
   dest.innerHTML = tabs + `<div class="workspace ${details ? dock : 'hidden'}">
     ${inbox ? views.inbox(ws, list, f) : views.tickets(ws, list, f, selected.id)}
     ${details ? '<article id="detail" class="panel scroll"></article>' : ''}
   </div>`
   const table = $('.list')
-  if (visible < all.length) table.insertAdjacentHTML('beforeend',
-    `<button class="more" data-action="more">Show ${Math.min(100, all.length - visible)} more · ${all.length - visible} remaining</button>`)
-  if (!inbox && focusID) {
+  if (start) table.querySelector('.columns').insertAdjacentHTML('afterend',
+    `<button class="more" data-action="previous">Show ${Math.min(batch, start)} previous · ${start} earlier</button>`)
+  if (end < all.length) table.insertAdjacentHTML('beforeend',
+    `<button class="more" data-action="more">Show ${Math.min(batch, all.length - end)} more · ${all.length - end} remaining</button>`)
+  if (!inbox && index) {
     const row = table.querySelector('[aria-current]')
-    if (row) table.scrollTop = Math.max(0, row.offsetTop - table.clientHeight / 2)
+    table.scrollTop = Math.max(0, row.offsetTop - table.clientHeight / 2)
   }
   if (details) readTicket(selected)
 }
 
 async function readTicket(ticket) {
-  const current = reading = new AbortController()
+  reading?.abort()
   const panel = $('#detail')
-  panel.innerHTML = views.detail(ws, ticket)
+  panel.dataset.restore = detailTop
+  const show = record => {
+    panel.innerHTML = detail(ws, ticket, record, phone.matches)
+    panel.scrollTop = Number(panel.dataset.restore) || 0
+  }
+  // Presentation changes reuse only the current graph's selected object.
+  if (loaded?.ticket === ticket) return show(loaded.record)
+  loaded = undefined
+  const current = reading = new AbortController()
+  show()
   try {
     const record = await request('ticket_show', {id: ticket.id, notes_limit: 0}, current.signal)
     if (current.signal.aborted) return
     if (record.id !== ticket.id) throw new Error('This ticket no longer exists under the selected ID.')
-    panel.innerHTML = views.detail(ws, ticket, record)
-    panel.scrollTop = Number(panel.dataset.restore) || 0
+    loaded = {ticket, record}
+    show(record)
   } catch (err) {
     if (current.signal.aborted) return
+    if (err.kind === 'unauthenticated') return resetConnection(err)
     panel.innerHTML = empty('Cannot load ticket', err.message,
       `<button class="secondary" data-action="retry">Refresh</button>${button('dismiss', 'Close details', 'close')}`)
   }
@@ -239,7 +291,7 @@ function search() {
   input.oninput = () => {
     const found = ws.tickets.filter(t => matches(t, input.value)).sort((a, b) => b.changed.localeCompare(a.changed)).slice(0, 40)
     $('.search-results').innerHTML = found.map(t => `<div class="related">${mark(t.project)}
-      <a href="${ticketLink(t.id)}">${escape(t.title)}</a>${idButton(t.id)}</div>`).join('') || '<p>No matching tickets.</p>'
+      ${recordTitle(ws, t)}${idButton(t.id)}</div>`).join('') || '<p>No matching tickets.</p>'
   }
   input.oninput()
   input.focus()
@@ -249,10 +301,15 @@ function changeFilter(key, value) {
   const f = filters[page]
   if (key === 'reset') filters[page] = initialFilters(page)
   else f[key] = value
-  visible = 100
+  start = 0
+  end = batch
   if (page === 'tickets') {
-    focusID = ''
-    history.replaceState(null, '', '#tickets')
+    const keep = key !== 'reset' && selectedID && filtered(ws, page, filters[page]).result.some(t => t.id === selectedID)
+    if (!keep) {
+      selectedID = focusID = ''
+      listTop = detailTop = 0
+    }
+    history.replaceState(null, '', focusID ? ticketLink(focusID) : '#tickets')
   }
   if (key === 'query') {
     results()
@@ -269,13 +326,43 @@ function toggleFilters() {
 }
 
 function layout(value) {
-  const list = $('.list')?.scrollTop
-  const detail = $('#detail')?.scrollTop
+  const view = viewState()
   dock = value
   saveLocal('details', dock)
   render()
-  if ($('.list')) $('.list').scrollTop = list || 0
-  if ($('#detail') && detail) $('#detail').dataset.restore = detail
+  restoreScroll(view)
+}
+
+function selectRow(id, arrow = false) {
+  const view = viewState()
+  if (!arrow) {
+    history.replaceState(view, '')
+    history.pushState(null, '', ticketLink(id))
+    if (dock === 'hidden') dock = 'right'
+  }
+  focusID = selectedID = id
+  detailTop = view.selectedID === id ? view.detailTop : 0
+  const row = $('.ticket-list .record[data-id="' + CSS.escape(id) + '"]')
+  if (row && ($('#detail') || arrow)) {
+    $('.ticket-list [aria-current]')?.removeAttribute('aria-current')
+    row.setAttribute('aria-current', 'true')
+    if ($('#detail')) readTicket(ws.records.get(id))
+  } else {
+    render()
+    $('.list').scrollTop = view.listTop
+  }
+  if (arrow) {
+    const link = $('.ticket-list [aria-current] .row-hit')
+    link.focus({preventScroll: true})
+    link.scrollIntoView({block: 'nearest'})
+  }
+  history.replaceState(viewState(), '', ticketLink(id))
+}
+
+function moveSelection(delta) {
+  const rows = filtered(ws, page, filters.tickets).result
+  const index = rows.findIndex(t => t.id === selectedID)
+  if (index >= 0 && rows[index + delta]) selectRow(rows[index + delta].id, true)
 }
 
 function outsideSelection(project) {
@@ -290,21 +377,31 @@ function outsideSelection(project) {
 }
 
 const projectAction = projectControls(() => ws, layout => {
-  const scroll = ['#projects', '#rail', '.list', '#detail'].map(selector => [selector, $(selector)?.scrollTop])
+  const view = viewState()
+  const railTop = $('#rail').scrollTop
   saveLocal('directory', layout)
-  ws = workspace(ws.data, ws.asOf, layout)
+  ws = workspace(ws.data, {asOf: ws.asOf, layout, later: ws.later})
   for (const f of Object.values(filters)) {
     if (f.project && !ws.projects.includes(f.project)) f.project = ''
   }
   render()
-  for (const [selector, top] of scroll) {
-    if (top && $(selector)) $(selector).scrollTop = top
-  }
+  restoreScroll(view)
+  $('#rail').scrollTop = railTop
 })
 
-function go(hash) {
-  if (location.hash === hash) route()
-  else location.hash = hash
+function closeReader() {
+  if (!phone.matches) {
+    layout('hidden')
+    return
+  }
+  focusID = ''
+  history.replaceState(null, '', '#tickets')
+  results()
+  const list = $('.list')
+  if (list) {
+    list.scrollTop = listTop
+    list.querySelector('[aria-current] .row-hit')?.scrollIntoView({block: 'nearest'})
+  }
 }
 
 function handle(action, value, control) {
@@ -328,22 +425,23 @@ function handle(action, value, control) {
       if (ws.later.has(value)) ws.later.delete(value)
       else ws.later.add(value)
       saveLocal('later', Array.from(ws.later))
-      ws = workspace(ws.data, ws.asOf, ws.layout)
+      ws = workspace(ws.data, ws)
       results()
       break
     }
+    case 'previous':
     case 'more': {
-      const position = $('.list').scrollTop
-      visible += 100
+      const view = viewState()
+      const height = $('.list').scrollHeight
+      if (action === 'previous') start = Math.max(0, start - batch)
+      else end += batch
       results()
-      $('.list').scrollTop = position
+      if (action === 'previous') view.listTop += $('.list').scrollHeight - height
+      restoreScroll(view)
       break
     }
     case 'dock': layout(value); break
-    case 'dismiss':
-      if (phone.matches) go('#tickets')
-      else layout('hidden')
-      break
+    case 'dismiss': closeReader(); break
   }
 }
 
@@ -355,7 +453,12 @@ document.addEventListener('click', event => {
   }
   const link = event.target.closest('a[href^="#"]')
   if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-  if (link.hash.startsWith('#tickets/') && dock === 'hidden') dock = 'right'
+  if (link.matches('.ticket-list .row-hit') && (link.hash !== location.hash || dock === 'hidden')) {
+    event.preventDefault()
+    selectRow(link.closest('.record').dataset.id)
+    return
+  }
+  rememberView()
   if (link.hash === location.hash) {
     event.preventDefault()
     route()
@@ -380,7 +483,12 @@ document.addEventListener('input', event => {
 })
 document.addEventListener('keydown', event => {
   if (dialog.open || event.target.matches('input, select, textarea') || event.metaKey || event.ctrlKey || event.altKey) return
-  if (event.key === '/') {
+  if (page === 'tickets' && !phone.matches && $('.ticket-list') &&
+      (event.target === document.body || event.target.closest('.ticket-list .record')) &&
+      (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    event.preventDefault()
+    moveSelection(event.key === 'ArrowDown' ? 1 : -1)
+  } else if (event.key === '/') {
     event.preventDefault()
     search()
   } else if (event.key === 'Escape' && narrow.matches && document.body.classList.contains('expanded')) {
@@ -399,7 +507,7 @@ dialog.onclick = event => {
   const rect = dialog.getBoundingClientRect()
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close()
 }
-window.addEventListener('hashchange', route)
+window.addEventListener('hashchange', () => route())
 narrow.addEventListener('change', () => updateRail(!narrow.matches))
 phone.addEventListener('change', render)
 updateRail(!narrow.matches)

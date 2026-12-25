@@ -71,9 +71,9 @@ header { grid-column: 1/-1; background: var(--surface); border-bottom: var(--pan
   font-size: var(--type-label); justify-content: flex-start; margin-right: auto;
 }
 #search kbd { margin-left: auto; border: var(--panel-border); background: var(--surface); padding: 0 var(--space-6); border-radius: var(--radius-detail) }
-#stamp { color: var(--ink-muted); font-size: var(--type-meta); gap: var(--space-12) }
-#stamp b { background: var(--surface-muted) }
-#stamp > span { gap: var(--space-6) }
+#stamp { color: var(--ink-muted); font-size: var(--type-meta); gap: var(--space-12); min-width: 0; white-space: nowrap }
+#stamp b { background: var(--surface-muted); display: block; overflow: hidden; text-overflow: ellipsis }
+#stamp > span { gap: var(--space-6); flex: none }
 #rail { min-height: 0; padding: var(--space-8) var(--space-12); background: var(--surface); border-right: var(--panel-border);
   color: var(--ink-secondary); font-size: var(--type-label); overflow: auto; z-index: var(--layer-rail) }
 #rail nav { display: grid; gap: var(--space-2) }
@@ -144,7 +144,7 @@ main { padding: var(--page-start) var(--page-gutter) var(--space-20); overflow: 
 }
 .workspace.right { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) }
 .workspace.bottom { grid-template-rows: repeat(2, minmax(0, 1fr)) }
-.list { position: relative; container-type: inline-size }
+.list { position: relative; container-type: inline-size; scroll-padding-top: var(--table-head) }
 .columns { height: var(--table-head); position: sticky; top: 0; background: var(--surface-quiet); z-index: var(--layer-cover);
   color: var(--ink-secondary); font-size: var(--table-font); font-weight: var(--weight-medium); border-bottom: var(--row-divider) }
 .columns button { justify-self: start; min-height: var(--size-mini); text-align: left }
@@ -152,7 +152,11 @@ main { padding: var(--page-start) var(--page-gutter) var(--space-20); overflow: 
   display: grid; align-items: center; padding-inline: var(--row-inset); gap: var(--space-12);
   grid-template-columns: minmax(0, 1fr) minmax(112px, 17%) 80px 75px 50px 14px;
 }
-.ticket-line { grid-template-columns: minmax(0, 1fr) minmax(125px, 24%) 105px 70px 70px }
+.ticket-line { grid-template-columns: minmax(146px, 23%) minmax(0, 1fr) 98px 68px 90px 80px }
+.ticket-list.single .mark { display: none }
+.ticket-type { display: inline-flex; align-items: center; gap: var(--space-6); color: var(--ink-secondary); font-size: var(--data-size) }
+.ticket-type .icon { color: var(--ink-muted) }
+.ticket-line.record { padding-block: var(--row-padding) }
 .record { position: relative; min-height: var(--row-height); padding-block: var(--row-padding-wrap); border-bottom: var(--row-divider) }
 .record:last-child { border-bottom: none }
 .record:hover { background: var(--row-hover) }
@@ -166,13 +170,17 @@ main { padding: var(--page-start) var(--page-gutter) var(--space-20); overflow: 
 .ref { margin-top: var(--space-4) }
 .ticket-id { font: var(--id-size)/var(--leading-body) var(--font-mono); display: inline; overflow-wrap: anywhere;
   text-align: left; color: var(--ink-muted); border-radius: var(--radius-line) }
-.record .ticket-id, .record .square { position: relative; z-index: var(--layer-sticky) }
+.record .ticket-id, .record .square, .record-title .ticket-id { position: relative; z-index: var(--layer-sticky) }
 .record .ticket-id { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; max-width: 100% }
 .record .square { width: var(--size-compact); height: var(--size-compact) }
 .record .square[title^="Return"] { color: var(--action); background: var(--surface-selected) }
 .record > .icon { color: var(--ink-muted) }
 .ticket-id:hover { color: var(--action); background: var(--surface-inset) }
 .ticket-line .ref { display: none }
+.ticket-line .col-id { min-width: 0 }
+.record-title { display: block; position: relative; font-weight: var(--weight-medium); color: var(--action); overflow-wrap: anywhere }
+.record-title > a { position: absolute; inset: 0; z-index: var(--layer-local) }
+.record-title:hover { text-decoration: underline }
 .decision span, .badge { gap: var(--space-6); font-size: var(--data-size); font-weight: var(--weight-medium) }
 .decision small { display: block; margin-top: var(--space-2) }
 .test { color: var(--positive) }
@@ -184,17 +192,35 @@ main { padding: var(--page-start) var(--page-gutter) var(--space-20); overflow: 
 .badge { color: var(--tone); width: fit-content; padding: var(--space-3) var(--space-6);
   background: color-mix(in srgb, var(--tone) 10%, var(--surface)); border-radius: var(--radius-chip); font-size: var(--type-meta) }
 .more { width: 100%; height: var(--field-height); color: var(--action) }
-#detail { padding: var(--panel-padding); overflow-wrap: anywhere }
-#detail h2 { font-size: var(--detail-size); margin-block: var(--space-12) }
-.reader-top .ticket-id { margin-right: auto }
-.reader-top .square { width: var(--size-mini); height: var(--size-mini) }
-.metadata { flex-wrap: wrap; font-size: var(--data-size); color: var(--ink-muted) }
+#detail { padding: 0 var(--panel-padding) var(--panel-padding); overflow-wrap: anywhere; container-type: inline-size }
+#detail h2 { font-size: var(--detail-size); margin-block: var(--space-14) }
+.reader-top { position: sticky; top: 0; z-index: var(--layer-cover); background: var(--surface); border-bottom: var(--row-divider);
+  padding-block: var(--space-10); margin-inline: calc(-1 * var(--panel-padding)); padding-inline: var(--panel-padding) }
+.reader-top .ticket-id { margin-right: auto; color: var(--ink-secondary) }
+.reader-top .square { width: var(--size-compact); height: var(--size-compact) }
+.metadata { flex-wrap: wrap; gap: var(--space-10); font-size: var(--data-size); color: var(--ink-muted) }
 #detail section { margin-top: var(--space-20) }
-#detail section h3 { margin-bottom: var(--space-6) }
+#detail section h3 { margin-bottom: var(--space-8) }
+#detail ol { padding-left: var(--space-20); margin: 0 }
+#detail li + li { margin-top: var(--space-8) }
+#detail ol.history { list-style: none; padding: 0 }
+.history li { border-top: var(--row-divider); padding: var(--space-10) 0; display: flex; align-items: baseline; flex-wrap: wrap;
+  font-size: var(--type-label); gap: var(--space-6); color: var(--ink-secondary) }
+.history li time { margin-left: auto }
+.history li .prose { width: 100% }
 .prose { white-space: pre-wrap; line-height: var(--leading-prose); color: var(--ink-body) }
 .related { gap: var(--space-10); justify-content: space-between; border-bottom: var(--row-divider); padding-block: var(--space-10);
-  overflow-wrap: anywhere; flex-wrap: wrap }
-.related > a { flex: 1 1 160px; font-weight: var(--weight-medium) }
+  font-size: var(--type-label); overflow-wrap: anywhere; flex-wrap: wrap }
+.related .record-title { flex: 1 1 160px }
+.reader-grid aside { margin-top: var(--space-20); border-top: var(--row-divider) }
+.reader-grid .related { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--space-4) }
+.reader-grid .record-title { grid-column: 1/-1 }
+.reader-grid aside p { margin-top: var(--space-8); font-size: var(--type-meta) }
+@container (min-width: 800px) {
+  .reader-grid:has(aside) { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); gap: var(--space-32) }
+  .reader-grid aside { margin: 0; border: none; border-left: var(--row-divider); padding-left: var(--space-24) }
+  .reader-grid h2 { font-size: var(--stacked-size) }
+}
 dialog { width: min(490px, 94vw); max-height: 90dvh; padding: var(--dialog-padding); border: var(--panel-border);
   border-radius: var(--radius-dialog); box-shadow: var(--shadow-modal); background: var(--surface); color: var(--ink) }
 dialog::backdrop { background: var(--scrim) }
@@ -220,17 +246,20 @@ fieldset button { flex: 1 }
 @container (max-width: 830px) {
   .ticket-line { grid-template-columns: minmax(0, 1fr) 98px 65px }
   .ticket-line .ref { display: flex }
-  .ticket-line .col-id, .ticket-line time, .ticket-line .col-changed { display: none }
+  .ticket-line .col-id, .ticket-line time, .ticket-line .col-changed, .ticket-line .col-type, .ticket-line .ticket-type { display: none }
   .inbox-line { grid-template-columns: minmax(0, 1fr) 110px 64px 64px 36px }
   .inbox-line > .icon { display: none }
 }
 @container (max-width: 610px) {
   .inbox-line, .ticket-line { padding-inline: var(--space-12); gap: var(--space-8) }
   .inbox-line { grid-template-columns: minmax(0, 1fr) 96px 34px }
-  .inbox-line time, .inbox-line .col-age, .record .priority, .columns .col-priority { display: none }
-  .ticket-line { grid-template-columns: minmax(0, 1fr) 88px }
+  .inbox-line time, .inbox-line .col-age, .inbox-line .priority, .inbox-line .col-priority { display: none }
   .subject { gap: var(--space-8) }
   .subject .mark { width: var(--size-mark-md); height: var(--size-mark-md) }
+}
+@container (max-width: 495px) {
+  .ticket-line .priority, .ticket-line .col-priority { display: none }
+  .ticket-line { grid-template-columns: minmax(0, 1fr) 88px }
 }
 @container (max-width: 420px) {
   .columns { display: none }
@@ -279,7 +308,8 @@ fieldset button { flex: 1 }
 }
 @media (max-width: 600px) {
   header { padding-bottom: var(--space-24); position: relative }
-  #stamp { position: absolute; bottom: var(--space-4); left: var(--space-14); gap: var(--space-10); font-size: var(--type-caption) }
+  #stamp { position: absolute; bottom: var(--space-4); left: var(--space-14); gap: var(--space-10); font-size: var(--type-caption);
+    max-width: calc(100% - 2 * var(--space-14)) }
   #stamp > span > span { display: inline }
   #stamp b { padding-block: 0; font-size: inherit }
   .toolbar > .control { flex: 0 1 116px }
@@ -289,6 +319,9 @@ fieldset button { flex: 1 }
   .tabs button { padding: 0 var(--space-4); gap: var(--space-4) }
   .tabs .count { padding: 0 var(--space-4) }
   #rail nav a { min-height: var(--size-touch) }
+}
+@media (max-width: 430px) {
+  #stamp > span > span { display: none }
 }
 @media (max-width: 380px) {
   .brand { font-size: var(--type-card) }

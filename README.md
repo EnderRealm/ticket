@@ -738,9 +738,13 @@ Drag cards or rail entries to reorder them within or between named groups. The h
 also opens move, size and archive controls. Restore an archived project in **Manage
 projects** and pin it to select it again. These choices stay in this browser.
 
-Select a title to read the ticket, click its ID to copy the
-qualified ID, or use the link button to copy a URL. The header shows the running version
-and time of the last successful refresh. The refresh button reads the current graph.
+In Tickets, select a title or use the up and down arrows to move through the list.
+Sort from a column heading or the toolbar. Show details on the right, below the list
+or hide them. A ticket shows its criteria, history, parent, members, links and blocking
+and satisfied dependencies. Follow a related title and use Back to return to your place.
+Click an ID to copy the qualified ID or use the link button to copy a URL. The header
+shows the running version and time of the last successful refresh. The refresh button
+reads the current graph.
 
 `tk server --listen 127.0.0.1:<port> --clients <file>` runs one long-lived graph of the central store for every client, rather than a snapshot per call. It resolves the store as `tk serve` does (`TK_STORE_ROOT` included), builds the graph at start and fails to start when the store cannot be read, and stops gracefully on SIGINT or SIGTERM. Each read takes the shared store lock and stats the catalog, the tickets directory and every ticket file; the graph is rebuilt only when one of them changed, so writes made by `tk serve`, the CLI, the watcher or by hand are seen on the next read. Writes go through the same entry points, exclusive store lock and preconditions as every other tk writer. It binds a loopback IP only. For as long as it runs, with clients connected or none, it syncs the central store with its git remote and runs the journal watch on the sync interval, as the holder of the machine's maintenance lock (see [Commit journal](#commit-journal)); `GET /api/status` reports both as `maintenance` (docs/api.md). Under `TK_STORE_ROOT` it runs neither and says so on stderr.
 
