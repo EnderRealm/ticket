@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design system · Weaver</title>
+<link rel="stylesheet" href="../../internal/server/web/tokens.css">
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--canvas); color: var(--ink); font: var(--type-body)/var(--leading-body) var(--font-sans) }
+  header { position: sticky; top: 0; border-bottom: var(--panel-border); background: var(--surface) }
+  header > div, main { max-width: 1120px; margin: auto; padding: var(--space-12) var(--page-gutter) }
+  header > div, .tools, .states { display: flex; flex-wrap: wrap; align-items: center; gap: var(--toolbar-gap) }
+  strong { font-size: var(--type-card); margin-right: auto; letter-spacing: var(--tracking-heading) }
+  button, input, a { border: var(--panel-border); border-radius: var(--control-radius); color: var(--control-text);
+    background: var(--control-bg); padding: var(--space-8) var(--button-padding); font: inherit }
+  button, a { cursor: pointer }
+  button:hover, a:hover { color: var(--action); background: var(--row-hover) }
+  :focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset) }
+  [aria-pressed=true] { color: var(--action-ink); background: var(--action-fill) }
+  h1 { font-size: var(--heading-size); letter-spacing: var(--tracking-display); margin-bottom: var(--space-8) }
+  p, small, output { color: var(--ink-muted) }
+  .states { margin-block: var(--space-24) }
+  .states span { display: inline-flex; align-items: center; gap: var(--space-6); border: var(--panel-border);
+    background: var(--surface); font-size: var(--type-label); padding: var(--space-6) var(--space-10); border-radius: var(--radius-pill) }
+  i { display: inline-block; flex: none; width: var(--size-mark-sm); height: var(--size-mark-sm);
+    border-radius: var(--radius-chip); background: var(--swatch); border: var(--line) solid var(--border) }
+  .states i { width: var(--space-10); height: var(--space-10); border-radius: var(--radius-round) }
+  input { flex: 1; min-width: 10em }
+  #tokens { display: grid; gap: var(--space-8); grid-template-columns: repeat(auto-fill, minmax(min(100%, 19em), 1fr)); margin: var(--space-16) 0 }
+  #tokens button { text-align: left; display: grid; gap: var(--space-6); align-content: start; overflow-wrap: anywhere }
+  code { font: var(--type-label)/var(--leading-body) var(--font-mono) }
+  small { display: flex; gap: var(--space-6); align-items: center }
+  #message { min-height: var(--size-mini) }
+  @media (max-width: 600px) { header a { display: none } }
+</style>
+</head>
+<body>
+<header><div>
+  <strong>Weaver</strong>
+  <a href="../../internal/server/web/tokens.css" download>Export CSS</a>
+  <button aria-pressed="true" data-mode="light">Light</button>
+  <button aria-pressed="false" data-mode="dark">Dark</button>
+</div></header>
+<main>
+  <h1>Design system</h1>
+  <p>These are the values the workspace uses at this window size. Switch themes to compare them. Select a token to copy its CSS variable.</p>
+  <div class="states"></div>
+  <div class="tools">
+    <input type="search" aria-label="Find a token" placeholder="Search by name or value" autocomplete="off">
+    <output></output>
+  </div>
+  <p id="message" role="status"></p>
+  <div id="tokens"></div>
+</main>
+<script>
+const root = document.documentElement
+const search = document.querySelector('input')
+const tokens = document.getElementById('tokens')
+const message = document.getElementById('message')
+const styles = getComputedStyle(root)
+function swatch(value) {
+  const chip = document.createElement('i')
+  chip.style.setProperty('--swatch', value)
+  return chip
+}
+for (const state of ['Backlog', 'Ready', 'Open', 'Testing', 'Done', 'Closed', 'Blocked']) {
+  const label = document.createElement('span')
+  label.append(swatch('var(--status-' + state.toLowerCase() + ')'), state)
+  document.querySelector('.states').append(label)
+}
+function render() {
+  const query = search.value.trim().toLowerCase()
+  const rows = document.createDocumentFragment()
+  for (const name of Array.from(styles).filter(name => name.startsWith('--')).sort()) {
+    const value = styles.getPropertyValue(name).trim()
+    if (!(name + ' ' + value).toLowerCase().includes(query)) continue
+    const row = document.createElement('button')
+    const code = document.createElement('code')
+    const example = document.createElement('small')
+    code.textContent = name
+    if (CSS.supports('color', value)) example.append(swatch(value))
+    example.append(value)
+    row.append(code, example)
+    rows.append(row)
+  }
+  tokens.replaceChildren(rows)
+  document.querySelector('output').textContent = tokens.childElementCount + ' tokens'
+}
+for (const button of document.querySelectorAll('[data-mode]')) {
+  button.onclick = () => {
+    root.dataset.theme = button.dataset.mode
+    for (const item of document.querySelectorAll('[data-mode]')) {
+      item.setAttribute('aria-pressed', item === button)
+    }
+    render()
+  }
+}
+tokens.onclick = async event => {
+  const code = event.target.closest('button')?.querySelector('code')
+  if (!code) return
+  const variable = 'var(' + code.textContent + ')'
+  try {
+    await navigator.clipboard.writeText(variable)
+    message.textContent = 'Copied ' + variable
+  } catch {
+    message.textContent = variable
+    const range = document.createRange()
+    range.selectNodeContents(message)
+    getSelection().removeAllRanges()
+    getSelection().addRange(range)
+  }
+}
+document.onkeydown = event => {
+  if (event.key === '/' && document.activeElement !== search) {
+    event.preventDefault()
+    search.focus()
+  }
+}
+search.oninput = render
+window.onresize = render
+render()
+</script>
+</body>
+</html>

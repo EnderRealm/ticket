@@ -1,0 +1,355 @@
+/* Weaver · foundations. Use the role, status and component tokens in UI rules. */
+:root {
+  /* Neutral palette */
+  --white: #fff;
+  --slate-25: #f7f9fc;
+  --slate-50: #f5f7fb;
+  --slate-100: #eef2f7;
+  --slate-150: #e7ecf4;
+  --slate-200: #dce3ed;
+  --slate-300: #c4cfdf;
+  --slate-400: #95a6c1;
+  --slate-500: #637792;
+  --slate-600: #566780;
+  --slate-700: #465772;
+  --slate-800: #30415a;
+  --slate-850: #243147;
+  --slate-900: #182239;
+  --slate-950: #101723;
+
+  /* Identity and project colors */
+  --brand: #3458cf;
+  --brand-light: #6487f8;
+  --mark-blue: #395cce;
+  --mark-indigo: #455fa7;
+  --mark-purple: #7247bb;
+  --mark-plum: #80509f;
+  --mark-berry: #a03c6e;
+  --mark-red: #a13f5e;
+  --mark-rust: #a5452c;
+  --mark-orange: #9c501c;
+  --mark-ochre: #835325;
+  --mark-teal: #106d69;
+  --mark-green: #176f5c;
+  --mark-ocean: #235e9f;
+  --mark-sky: #26628c;
+  --mark-neutral: var(--slate-600);
+  --mark-fill: 10%;
+  --mark-ink: 100%;
+
+  /* Type */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: Menlo, Consolas, monospace;
+  --type-micro: 10px;
+  --type-caption: 11px;
+  --type-meta: 12px;
+  --type-label: 13px;
+  --type-body: 14px;
+  --type-section: 16px;
+  --type-card: 18px;
+  --type-title: 20px;
+  --type-reader: 22px;
+  --type-display: 24px;
+  --type-page: 28px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --leading-flat: 1.1;
+  --leading-heading: 1.25;
+  --leading-tight: 1.4;
+  --leading-ui: 1.45;
+  --leading-body: 1.5;
+  --leading-prose: 1.6;
+  --tracking-display: -.9px;
+  --tracking-heading: -.5px;
+  --tracking-compact: -.2px;
+  --tracking-label: -.1px;
+  --tracking-wide: .02em;
+
+  /* Spacing in CSS pixels */
+  --space-1: 1px;
+  --space-2: 2px;
+  --space-3: 3px;
+  --space-4: 4px;
+  --space-6: 6px;
+  --space-8: 8px;
+  --space-10: 10px;
+  --space-12: 12px;
+  --space-14: 14px;
+  --space-16: 16px;
+  --space-18: 18px;
+  --space-20: 20px;
+  --space-24: 24px;
+  --space-28: 28px;
+  --space-32: 32px;
+  --space-36: 36px;
+  --space-40: 40px;
+  --space-48: 48px;
+
+  /* Shape and line */
+  --radius-line: 2px;
+  --radius-detail: 4px;
+  --radius-chip: 6px;
+  --radius-control: 8px;
+  --radius-inset: 10px;
+  --radius-panel: 12px;
+  --radius-dialog: 16px;
+  --radius-pill: 999px;
+  --radius-round: 50%;
+  --line: 1px;
+  --line-active: 2px;
+  --line-selection: 3px;
+
+  /* Icons and controls */
+  --icon-stroke: 1.8;
+  --icon-stroke-bold: 2.25;
+  --icon-stroke-grip: 3;
+  --size-display: 28px;
+  --icon-xs: 12px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 18px;
+  --icon-xl: 20px;
+  --size-mini: 24px;
+  --size-compact: 30px;
+  --size-control: 36px;
+  --size-field: 40px;
+  --size-touch: 44px;
+  --size-row: 48px;
+  --size-mark-sm: 18px;
+  --size-mark-md: var(--size-mini);
+  --size-mark-lg: var(--size-compact);
+
+  /* Elevation order */
+  --layer-behind: -1;
+  --layer-local: 1;
+  --layer-sticky: 2;
+  --layer-cover: 3;
+  --layer-drawer: 4;
+  --layer-shade: 6;
+  --layer-rail: 7;
+  --layer-hint: 9;
+  --layer-header: 10;
+  --layer-toast: 99;
+  --layer-drag: 104;
+  --layer-ghost: 106;
+  --layer-insertion: 109;
+  --layer-destination: 110;
+
+  /* Motion */
+  --motion-fast: 120ms;
+  --motion-ease: ease-out;
+}
+
+/* Light is the default. Every paired color is defined here, including its dark counterpart. */
+:root {
+  color-scheme: light;
+  --canvas: var(--slate-50);
+  --surface: var(--white);
+  --surface-raised: var(--white);
+  --surface-quiet: var(--slate-25);
+  --surface-muted: var(--slate-100);
+  --surface-inset: var(--slate-150);
+  --surface-hover: #f3f7ff;
+  --surface-selected: #edf2ff;
+  --ink: var(--slate-900);
+  --ink-body: var(--slate-800);
+  --ink-secondary: var(--slate-700);
+  --ink-muted: var(--slate-600);
+  --ink-subtle: #5d6d85;
+  --ink-icon: var(--slate-500);
+  --border: var(--slate-200);
+  --border-subtle: var(--slate-150);
+  --border-input: var(--slate-300);
+  --border-strong: var(--slate-400);
+  --border-accent: #bbcbf4;
+  --action: #3054c5;
+  --action-fill: #3257ce;
+  --action-hover: #2649b7;
+  --action-ink: var(--white);
+  --focus: #476bd8;
+  --positive-fill: #0c725e;
+  --positive-hover: #095e4d;
+  --positive: #0b6b58;
+  --positive-soft: #def5ed;
+  --negative: #ac362d;
+  --negative-soft: #ffebe8;
+  --warning: #8c4d08;
+  --warning-soft: #fff1d8;
+  --accent-purple: #6738af;
+  --accent-purple-soft: #f2eafe;
+  --accent-blue-soft: #e7eeff;
+  --plot-positive: #168675;
+  --plot-negative: #c04a45;
+  --plot-warning: #b76a13;
+  --plot-blue: #476bd1;
+  --plot-purple: #8051c6;
+  --plot-muted: #788aa6;
+  --plot-closed: #616f86;
+  --inverse: #1d2c46;
+  --inverse-hover: #354c72;
+  --scrim: #17254140;
+  --shadow-button: 0 1px 2px #2538590d;
+  --shadow-segment: 0 1px 3px #20365322;
+  --shadow-card: 0 2px 3px #23305008;
+  --shadow-toast: 0 3px 12px #17243829;
+  --shadow-float: 0 10px 28px #24376530;
+  --shadow-drawer: -8px 12px 28px #192a4714;
+  --shadow-modal: 0 20px 70px #16274933;
+}
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --brand: #7194ff;
+  --brand-light: #9ebaff;
+  --mark-fill: 22%;
+  --mark-ink: 46%;
+  --canvas: var(--slate-950);
+  --surface: #192232;
+  --surface-raised: #223451;
+  --surface-quiet: #151d2c;
+  --surface-muted: var(--slate-850);
+  --surface-inset: #2a384f;
+  --surface-hover: #202f48;
+  --surface-selected: #23385e;
+  --ink: #eef3ff;
+  --ink-body: #d6dfef;
+  --ink-secondary: #c2cfe3;
+  --ink-muted: #afbed5;
+  --ink-subtle: #a1b2cd;
+  --ink-icon: #a3b4cd;
+  --border: #36445c;
+  --border-subtle: #2c384c;
+  --border-input: #52647e;
+  --border-strong: #778dac;
+  --border-accent: #5674ad;
+  --action: #a4bfff;
+  --action-fill: #3a5fcf;
+  --action-hover: #3052ba;
+  --focus: #94b3ff;
+  --positive-fill: #106e5c;
+  --positive-hover: #0d604e;
+  --positive: #76e2c2;
+  --positive-soft: #163c36;
+  --negative: #ffa19c;
+  --negative-soft: #482b34;
+  --warning: #ffcb81;
+  --warning-soft: #44341f;
+  --accent-purple: #d1b8ff;
+  --accent-purple-soft: #372b55;
+  --accent-blue-soft: #263b62;
+  --plot-positive: #4ecaac;
+  --plot-negative: #ff948e;
+  --plot-warning: #fac27b;
+  --plot-blue: #89a8ff;
+  --plot-purple: #c4a1ff;
+  --plot-muted: #8ca0be;
+  --plot-closed: #b3c0d5;
+  --inverse: #334666;
+  --inverse-hover: #425b84;
+  --scrim: #050a15ad;
+  --shadow-button: 0 1px 2px #070c1824;
+  --shadow-segment: 0 1px 3px #05091345;
+  --shadow-card: 0 2px 4px #0b142422;
+  --shadow-toast: 0 3px 12px #04091662;
+  --shadow-float: 0 10px 28px #0409165c;
+  --shadow-drawer: -8px 12px 28px #04091659;
+  --shadow-modal: 0 20px 70px #0409168f;
+}
+
+:root {
+  /* Ticket states and charts */
+  --status-backlog: var(--plot-muted);
+  --status-ready: var(--plot-blue);
+  --status-open: var(--plot-purple);
+  --status-testing: var(--plot-warning);
+  --status-done: var(--plot-positive);
+  --status-closed: var(--plot-closed);
+  --status-blocked: var(--plot-negative);
+  --status-frontier: var(--action);
+  --status-feature: var(--ink-icon);
+  --status-bug: var(--negative);
+  --status-epic: var(--accent-purple);
+  --status-priority: var(--ink-icon);
+  --status-person: var(--ink-icon);
+  --status-generic: var(--ink-icon);
+
+  /* Shared components */
+  --height-header: 64px;
+  --nav-height: var(--size-compact);
+  --nav-project-height: 28px;
+  --nav-group-height: 25px;
+  --width-rail: 220px;
+  --width-rail-mini: 60px;
+  --page-gutter: clamp(var(--space-20), 2.2vw, var(--space-40));
+  --page-start: var(--space-24);
+  --page-gap: var(--space-18);
+  --pane-gap: var(--space-14);
+  --panel-padding: var(--space-20);
+  --card-padding: var(--space-18);
+  --dialog-padding: var(--space-24);
+  --card-notch: 7px;
+  --control-height: var(--size-control);
+  --field-height: var(--size-field);
+  --table-head: var(--size-field);
+  --row-height: var(--size-row);
+  --row-padding: var(--space-8);
+  --row-padding-wrap: var(--space-12);
+  --row-inset: var(--space-18);
+  --toolbar-gap: var(--space-8);
+  --button-padding: var(--space-12);
+  --tab-height: var(--size-field);
+  --control-radius: var(--radius-control);
+  --control-bg: var(--surface);
+  --control-border: var(--border);
+  --control-text: var(--ink);
+  --heading-size: var(--type-page);
+  --detail-size: var(--type-reader);
+  --stacked-size: var(--type-title);
+  --title-weight: var(--weight-semibold);
+  --row-title-size: var(--type-body);
+  --data-size: var(--type-label);
+  --id-size: var(--type-meta);
+  --table-font: var(--type-meta);
+  --panel-border: var(--line) solid var(--border);
+  --row-divider: var(--line) solid var(--border-subtle);
+  --selection-bar: inset var(--line-selection) 0 var(--action);
+  --focus-ring: var(--line-active) solid var(--focus);
+  --focus-offset: var(--space-2);
+  --focus-shadow: 0 0 0 var(--line-selection) color-mix(in srgb, var(--focus) 18%, transparent);
+  --segment-base: var(--surface-inset);
+  --segment-active: var(--surface-raised);
+  --row-selected: var(--surface-selected);
+  --row-hover: var(--surface-hover);
+}
+:root[data-theme=dark] {
+  --segment-base: var(--surface-quiet);
+  --segment-active: var(--surface-selected);
+}
+
+@media (max-height:1030px) { :root { --nav-height: 27px; --nav-project-height: 25px; --nav-group-height: 23px } }
+@media (max-height:856px) { :root { --nav-height: 26px; --nav-project-height: 26px } }
+@media (min-width:1001px) and (max-width:1160px) { :root { --width-rail: 200px } }
+@media (max-width:1120px) { :root { --page-start: var(--space-18); --panel-padding: var(--space-18) } }
+@media (max-width:1000px) { :root { --width-rail: 57px; --height-header: 58px } }
+@media (max-width:960px) { :root { --pane-gap: var(--space-10); --panel-padding: var(--space-16); --detail-size: var(--type-title) } }
+@media (max-width:760px) { :root { --nav-height: 28px; --width-rail: 48px; --height-header: 56px; --page-gutter: var(--space-14) } }
+@media (max-width:720px) {
+  :root {
+    --heading-size: var(--type-display);
+    --page-start: var(--space-14);
+    --page-gap: var(--space-12);
+    --panel-padding: var(--space-14);
+    --toolbar-gap: var(--space-6);
+    --detail-size: var(--type-card);
+    --stacked-size: var(--type-card);
+    --id-size: var(--type-caption);
+    --row-title-size: var(--type-label);
+  }
+}
+@media (max-width:600px) { :root { --dialog-padding: var(--space-16); --nav-height: 29px; --height-header: 74px; --page-gutter: var(--space-12); --width-rail: 44px } }
+@media (max-width:370px) { :root { --width-rail: 41px; --page-gutter: var(--space-8); --heading-size: var(--type-reader) } }
+@media (max-height:610px) { :root { --detail-size: var(--type-card); --stacked-size: var(--type-card) } }
+@media (max-height:510px) { :root { --table-head: var(--size-compact) } }
+@media (max-height:370px) { :root { --control-height: var(--size-compact) } }
+@media (prefers-reduced-motion:reduce) { :root { --motion-fast: 0ms } }
