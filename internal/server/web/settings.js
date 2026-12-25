@@ -1,0 +1,95 @@
+import {icon} from './icons.js'
+import {connect, connected, origin, readPreference, remember, server} from './client.js'
+import {$, button, escape, modal} from './ui.js'
+
+const root = document.documentElement
+const savedTheme = () => readPreference('theme', 'light') === 'dark' ? 'dark' : 'light'
+root.dataset.theme = savedTheme()
+
+export function settings(onChange) {
+  const address = connected() ? server : readPreference('server', server)
+  const dialog = modal('Settings', `<form id="preferences">
+    <fieldset><legend>Appearance</legend>
+      <div class="segments">${['light', 'dark'].map(mode =>
+        `<button type="button" data-mode="${mode}">${icon(mode === 'dark' ? 'moon' : 'sun')}${mode === 'dark' ? 'Dark' : 'Light'}</button>`
+      ).join('')}</div>
+    </fieldset>
+    <label>Server URL<input name="server" type="url" required autocomplete="off" value="${escape(address)}"></label>
+    <div id="credential"><label for="token">Token</label>
+      <div class="secret"><input id="token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"
+        placeholder="${connected() ? 'Leave blank to keep your current token' : 'Paste your Ticket token'}">
+        ${button('reveal', 'Show token', 'eye')}</div>
+      <p>The token stays in this tab until you reload or disconnect.</p>
+    </div>
+    <p id="new-server" hidden>Weaver will open at this address. Enter its token there.</p>
+    <div class="actions">${connected() ? '<button type="button" id="disconnect">Disconnect</button>' : ''}
+      <button type="button" data-action="close">Cancel</button>
+      <button class="primary" type="submit">Save settings</button></div>
+  </form>`)
+  const form = $('#preferences')
+  const url = form.elements.server
+  const token = $('#token')
+  const reveal = form.querySelector('[data-action="reveal"]')
+  const save = form.querySelector('[type="submit"]')
+  function theme(value) {
+    root.dataset.theme = value
+    for (const button of form.querySelectorAll('[data-mode]')) {
+      button.setAttribute('aria-pressed', button.dataset.mode === value)
+      button.onclick = () => theme(button.dataset.mode)
+    }
+  }
+  function addressChanged() {
+    url.setCustomValidity('')
+    token.value = ''
+    let away = true
+    try { away = origin(url.value) !== server } catch {}
+    $('#credential').hidden = away
+    $('#new-server').hidden = !away
+    save.textContent = away ? 'Save and open' : 'Save settings'
+  }
+  theme(savedTheme())
+  addressChanged()
+  url.oninput = addressChanged
+  reveal.onclick = () => {
+    const show = token.type === 'password'
+    token.type = show ? 'text' : 'password'
+    reveal.innerHTML = icon(show ? 'eyeOff' : 'eye')
+    reveal.title = show ? 'Hide token' : 'Show token'
+    reveal.setAttribute('aria-label', reveal.title)
+  }
+  dialog.addEventListener('close', () => {
+    token.value = ''
+    root.dataset.theme = savedTheme()
+  }, {once: true})
+  if (connected()) $('#disconnect').onclick = () => {
+    connect('')
+    dialog.close()
+    onChange()
+  }
+  form.onsubmit = event => {
+    event.preventDefault()
+    let next
+    try {
+      next = origin(url.value)
+    } catch (error) {
+      url.setCustomValidity(error.message)
+      url.reportValidity()
+      return
+    }
+    remember('theme', root.dataset.theme)
+    remember('server', next)
+    if (next !== server) {
+      connect('')
+      dialog.close()
+      onChange()
+      location.assign(next + '/#inbox')
+      return
+    }
+    if (token.value.trim()) {
+      connect(token.value)
+      onChange()
+    }
+    dialog.close()
+  }
+  if (!connected() && !$('#credential').hidden) token.focus()
+}

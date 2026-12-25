@@ -44,7 +44,7 @@ func Listen(addr string) (net.Listener, error) {
 // cannot be read fails the start rather than serving nothing, and so does
 // TK_SOURCE in the environment: the store would attribute every write to it
 // ahead of the authenticated caller.
-func Serve(ctx context.Context, live *ticket.Live, root string, clients *Clients, ln net.Listener, maintenance func() MaintenanceStatus) error {
+func Serve(ctx context.Context, live *ticket.Live, root string, clients *Clients, ln net.Listener, maintenance func() MaintenanceStatus, version string) error {
 	if v := strings.TrimSpace(os.Getenv(ticket.SourceEnv)); v != "" {
 		ln.Close()
 		return fmt.Errorf("server: %s is set to %q, which would attribute every write to it instead of the authenticated caller; unset it", ticket.SourceEnv, v)
@@ -63,6 +63,7 @@ func Serve(ctx context.Context, live *ticket.Live, root string, clients *Clients
 	}
 	defer a.close()
 	a.maintenance = maintenance
+	a.version = version
 	srv := &http.Server{Handler: handler(a, clients)}
 	srv.RegisterOnShutdown(a.stopStreams)
 	errc := make(chan error, 1)
@@ -87,10 +88,11 @@ func Serve(ctx context.Context, live *ticket.Live, root string, clients *Clients
 	return nil
 }
 
-// handler is the service's HTTP surface: GET /healthz, which carries no
-// ticket data, and everything under /api and /mcp behind the caller check.
+// Only health and the static Weaver assets are public. Every request under
+// /api and /mcp goes through the caller check.
 func handler(a *api, clients *Clients) http.Handler {
 	mux := http.NewServeMux()
+	registerWeb(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok\n"))
 	})

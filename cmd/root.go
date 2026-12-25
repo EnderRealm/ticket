@@ -68,7 +68,7 @@ Setup, Server & Journal:
   status                 System status and project overview
   sync                   Sync ticket changes to git
   serve                  Start MCP server on stdio
-  server                 Serve the live graph on /api and /mcp to token callers
+  server                 Serve Weaver at / and the live graph on /api and /mcp
   activate               Activate Root and cross-project parents
   watch start|stop|status|logs   Background git commit watcher
   recompute              Rebuild commit journal from git history

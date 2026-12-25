@@ -28,7 +28,8 @@ var serverCmd = &cobra.Command{
 		"is the source of its writes, so TK_SOURCE in the environment fails the start.\n" +
 		"A client marked delegate: true may pass a source on a write, recorded as\n" +
 		"<name>/<source>; any other caller's source is refused.\n\n" +
-		"Endpoints: GET /healthz (no auth, no ticket data); GET /api/status,\n" +
+		"GET / opens Weaver. The static app and GET /healthz carry no ticket data.\n" +
+		"Authenticated endpoints include GET /api/dashboard, /api/status,\n" +
 		"/api/graph, /api/audit and /api/events (Server-Sent Events, one event per\n" +
 		"revision); POST /api/<tool> with an MCP tool's arguments as the JSON body,\n" +
 		"answering with that tool's result (ticket_verify and its status and cancel\n" +
@@ -101,7 +102,7 @@ func runServer(ctx context.Context, store *ticket.MultiStore, root string, clien
 	if m != nil {
 		status = m.Status
 	}
-	err = server.Serve(ctx, ticket.NewLive(store), root, clients, ln, status)
+	err = server.Serve(ctx, ticket.NewLive(store), root, clients, ln, status, version())
 	if m != nil {
 		m.stop()
 	}

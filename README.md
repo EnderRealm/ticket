@@ -179,7 +179,7 @@ Setup, Server & Journal:
   status                 System status and project overview
   sync                   Sync ticket changes to git
   serve                  Start MCP server on stdio
-  server                 Serve the live graph on /api and /mcp to token callers
+  server                 Serve Weaver at / and the live graph on /api and /mcp
   activate               Activate Root and cross-project parents
   watch start|stop|status|logs   Background git commit watcher
   recompute              Rebuild commit journal from git history
@@ -726,6 +726,16 @@ A scheduled observer — a check that runs against a ticket's work after the fac
 Other tools (`ticket_show`, `ticket_edit`, etc.) accept namespaced IDs directly — pass `forge/my-ticket-1234` to operate on a specific project's ticket.
 
 #### The graph service (`tk server`)
+
+Open `/` on the running service to use [Weaver](docs/weaver/README.md). Enter
+a configured client token. The browser keeps the token in memory until you disconnect or
+reload. Changing the server URL opens Weaver at that origin and asks for its own token.
+The app ships in the binary and needs no separate frontend server or build step.
+
+Inbox lists ticket questions, tests and grooming decisions. Use Projects to choose the
+namespaces in your workspace. Select a title to read the ticket, click its ID to copy the
+qualified ID, or use the link button to copy a URL. The header shows the running version
+and time of the last successful refresh. The refresh button reads the current graph.
 
 `tk server --listen 127.0.0.1:<port> --clients <file>` runs one long-lived graph of the central store for every client, rather than a snapshot per call. It resolves the store as `tk serve` does (`TK_STORE_ROOT` included), builds the graph at start and fails to start when the store cannot be read, and stops gracefully on SIGINT or SIGTERM. Each read takes the shared store lock and stats the catalog, the tickets directory and every ticket file; the graph is rebuilt only when one of them changed, so writes made by `tk serve`, the CLI, the watcher or by hand are seen on the next read. Writes go through the same entry points, exclusive store lock and preconditions as every other tk writer. It binds a loopback IP only. For as long as it runs, with clients connected or none, it syncs the central store with its git remote and runs the journal watch on the sync interval, as the holder of the machine's maintenance lock (see [Commit journal](#commit-journal)); `GET /api/status` reports both as `maintenance` (docs/api.md). Under `TK_STORE_ROOT` it runs neither and says so on stderr.
 

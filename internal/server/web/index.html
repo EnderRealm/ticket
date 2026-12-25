@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Inbox · Weaver</title>
+  <link rel="stylesheet" href="/web/tokens.css">
+  <link rel="stylesheet" href="/web/style.css">
+  <script type="module" src="/web/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brandbar">
+      <a class="brand" href="#inbox" aria-label="Weaver inbox"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path fill="var(--brand)" d="M.5 5h6L13 27H7L.5 5ZM13 5h6l6 22h-6L13 5Z"/><path fill="var(--brand-light)" d="M13 5h6l-6 22H7L13 5ZM25.5 5h6L25 27h-6l6.5-22Z"/></svg>Weaver</a>
+      <button id="toggle" aria-label="Toggle navigation" aria-controls="rail" aria-expanded="false"></button>
+    </div>
+    <div class="tools">
+      <button id="search" aria-label="Search workspace" disabled></button>
+      <div id="stamp"></div>
+      <button id="refresh" aria-label="Refresh" title="Refresh"></button>
+      <button id="settings" aria-label="Settings" title="Settings" aria-haspopup="dialog"></button>
+    </div>
+  </header>
+  <button id="shade" hidden aria-label="Close navigation"></button>
+  <aside id="rail" aria-label="Workspace"></aside>
+  <main id="content" tabindex="-1">
+    <div id="notice" role="status"></div>
+    <div id="page"><noscript>Enable JavaScript to open Weaver.</noscript></div>
+  </main>
+  <dialog aria-labelledby="dialog-title"></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

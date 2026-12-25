@@ -144,7 +144,7 @@ func start(t *testing.T, root string, ms *ticket.MultiStore) *running {
 	live := ticket.NewLive(ms)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, live, root, clients, ln, nil) }()
+	go func() { done <- Serve(ctx, live, root, clients, ln, nil, "test") }()
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
@@ -589,7 +589,7 @@ func TestStartFailsWhenTheStoreCannotBeRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Serve(context.Background(), ticket.NewLive(ms), root, testClients(t), ln, nil); err == nil {
+	if err := Serve(context.Background(), ticket.NewLive(ms), root, testClients(t), ln, nil, "test"); err == nil {
 		t.Fatal("Serve started over a store it cannot read")
 	}
 }

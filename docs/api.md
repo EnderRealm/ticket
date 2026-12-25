@@ -152,6 +152,29 @@ An empty result with `complete: false` is not known to be empty.
 
 ## Endpoints
 
+### Weaver and `GET /api/dashboard`
+
+The static Weaver shell at `/` and its assets under `/web/` contain no ticket data.
+The browser uses the same bearer-authenticated endpoints as other clients.
+`GET /api/dashboard` returns the running tk `version`, `snapshot`, `complete`,
+`namespaces`, optional `diagnostics` and `tickets` from one reading. Each row wraps
+the normal `ticket_list` summary in `ticket`. A duplicate qualified ID appears in
+the diagnostics and is omitted from the rows because it cannot be opened unambiguously.
+
+The row also carries the following fields when applicable. False flags and zero counts
+are omitted.
+
+| Field | Meaning |
+| --- | --- |
+| `frontier` | The ticket is on the snapshot's frontier across all namespaces. |
+| `blocked` | Open or ready work with an unresolved dependency or a `waiting_on` value. |
+| `parent` | Qualified parent of a valid member. |
+| `has_criteria`, `test_count` | Whether any criteria parsed and the number marked for a person on a nonterminal ticket. |
+| `revision` | Opaque version of a nonterminal record, for recognizing changed decisions. |
+
+Use `POST /api/ticket_show` with the qualified ID for text, notes and the current
+write precondition. A partial view can still contain usable records.
+
 ### `GET /api/status`
 
 The current revision, who is asking, and the machine's sync and journal loops.

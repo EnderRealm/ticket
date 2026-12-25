@@ -396,7 +396,7 @@ func TestHostedSyncRecovery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	live := ticket.NewLive(ticket.NewMultiStore(filepath.Join(storeRoot, "tickets")))
-	go func() { served <- server.Serve(ctx, live, storeRoot, maintenanceClients(t), ln, m.Status) }()
+	go func() { served <- server.Serve(ctx, live, storeRoot, maintenanceClients(t), ln, m.Status, "test") }()
 	t.Cleanup(func() {
 		cancel()
 		<-served

@@ -1389,7 +1389,7 @@ func TestServeRefusesTKSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Serve(context.Background(), ticket.NewLive(ms), root, testClients(t), ln, nil); err == nil || !strings.Contains(err.Error(), ticket.SourceEnv) {
+	if err := Serve(context.Background(), ticket.NewLive(ms), root, testClients(t), ln, nil, "test"); err == nil || !strings.Contains(err.Error(), ticket.SourceEnv) {
 		t.Fatalf("Serve with TK_SOURCE set: %v", err)
 	}
 }
