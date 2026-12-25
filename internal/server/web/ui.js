@@ -3,7 +3,7 @@ import {icon} from './icons.js'
 export const $ = selector => document.querySelector(selector)
 export const escape = value => String(value ?? '').replace(/[&<>"']/g,
   ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]))
-export const title = value => value[0].toUpperCase() + value.slice(1)
+export const title = value => value === 'scratch' ? 'Scratch pad' : value[0].toUpperCase() + value.slice(1)
 export const projectName = project => project === '_root' ? 'Root' : project
 export const statuses = ['testing', 'open', 'ready', 'backlog', 'done', 'closed']
 export const terminal = t => ['done', 'closed'].includes(t.status)
@@ -35,7 +35,7 @@ export function button(action, label, glyph, value = '') {
 }
 
 export function idButton(id, label = id) {
-  return `<button type="button" class="ticket-id" data-action="copy" data-value="${escape(id)}"
+  return `<button type="button" class="ticket-id" draggable="true" data-action="copy" data-value="${escape(id)}"
     aria-label="Copy ${escape(id)}" title="Copy ${escape(id)}">${escape(label)}</button>`
 }
 
@@ -54,7 +54,7 @@ export function prose(text, records, project) {
 }
 
 export function recordTitle(ws, ticket, page = 'tickets') {
-  return `<span class="record-title"><a href="${rowLink(page, ticket.id)}" aria-label="Open ${escape(ticket.title)}"></a>${prose(ticket.title, ws.records, ticket.project)}</span>`
+  return `<span class="record-title" draggable="true" data-ticket="${escape(ticket.id)}"><a href="${rowLink(page, ticket.id)}" aria-label="Open ${escape(ticket.title)}"></a>${prose(ticket.title, ws.records, ticket.project)}</span>`
 }
 
 export function control(key, label, options, current, glyph) {

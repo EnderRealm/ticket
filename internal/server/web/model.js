@@ -1,7 +1,7 @@
 import {directory, matchesStatus, membership} from './directory.js'
 import {projectName, terminal} from './ui.js'
 
-export function workspace(data, {asOf = Date.now(), layout: saved, selected, later: deferred, groomed = new Set()} = {}) {
+export function workspace(data, {asOf = Date.now(), layout: saved, selected, later: deferred, groomed = new Set(), scratch} = {}) {
   if (!data?.snapshot || !Array.isArray(data.namespaces) || !Array.isArray(data.tickets) ||
       typeof data.complete !== 'boolean') {
     throw new Error('This server did not return a Weaver dashboard.')
@@ -42,21 +42,57 @@ export function workspace(data, {asOf = Date.now(), layout: saved, selected, lat
     if (kind === 'grooming' && groomed.has(key)) continue
     decisions.push({...ticket, kind, key, later: later.has(key)})
   }
-  return {data, asOf, layout, records, members, selection, projects, groups, tickets, decisions, later, groomed}
+  const ws = {data, asOf, layout, records, members, selection, projects, groups, tickets, decisions, later, groomed}
+  setPad(ws, scratch)
+  return ws
+}
+
+// Saved order belongs to the full pad. Reordering adopts the displayed
+// order only in slots occupied by visible entries, preserving hidden ones.
+export function reorder(entries, visible, id, target) {
+  const ids = visible.map(t => t.id)
+  const from = ids.indexOf(id), to = ids.indexOf(target)
+  if (from < 0 || to < 0 || from === to) return entries
+  ids.splice(from, 1)
+  ids.splice(to, 0, id)
+  const byID = new Map(entries.map(entry => [entry.id, entry]))
+  const subset = new Set(ids)
+  let index = 0
+  return entries.map(entry => subset.has(entry.id) ? byID.get(ids[index++]) : entry)
+}
+
+export function padEntries(input) {
+  const unique = new Map()
+  for (const item of Array.isArray(input) ? input : []) {
+    if (typeof item?.id === 'string' && typeof item.comment === 'string' && Number.isFinite(Date.parse(item.edited))) {
+      unique.set(item.id, {id: item.id, comment: item.comment, edited: item.edited})
+    }
+  }
+  return [...unique.values()]
+}
+
+export function setPad(ws, entries) {
+  ws.scratch = padEntries(entries)
+  ws.saved = ws.scratch.flatMap((entry, position) => {
+    const t = ws.records.get(entry.id)
+    return t && ws.selection.has(t.project) ? [{...t, ...entry, position}] : []
+  })
 }
 
 export const initialFilters = page => ({
   project: '', query: '', parent: '', stage: '', checks: '', type: '', priority: '', status: page === 'tickets' ? 'current' : '',
-  kind: '', sort: page === 'tickets' ? 'changed' : 'priority', direction: page === 'tickets' ? -1 : 1
+  kind: '', sort: page === 'scratch' ? 'position' : page === 'tickets' ? 'changed' : 'priority', direction: page === 'tickets' ? -1 : 1
 })
 
 export function matches(t, query) {
   if (!query) return true
-  const text = [t.id, t.title, projectName(t.project), t.question, ...(t.tags || []), ...(t.checks || []).map(c => c.criterion + ' ' + c.instruction)].join(' ').toLowerCase()
+  const text = [t.id, t.title, projectName(t.project), t.question, t.comment, ...(t.tags || []), ...(t.checks || []).map(c => c.criterion + ' ' + c.instruction)].join(' ').toLowerCase()
   return query.toLowerCase().trim().split(/\s+/).every(word => text.includes(word))
 }
 
 function compare(a, b, field) {
+  if (field === 'position') return a.position - b.position
+  if (field === 'edited') return Date.parse(a.edited) - Date.parse(b.edited)
   if (field === 'progress') return a.progress - b.progress
   if (field === 'testCount') return a.testCount - b.testCount
   if (field === 'priority') return a.priority - b.priority
@@ -71,7 +107,7 @@ function compare(a, b, field) {
 
 export function filtered(ws, page, filters) {
   const inbox = page === 'inbox'
-  const source = inbox ? ws.decisions : ws.tickets
+  const source = inbox ? ws.decisions : page === 'scratch' ? ws.saved : ws.tickets
   const rows = source.filter(t => {
     if (page === 'epics' && (t.type !== 'epic' || (filters.stage && filters.stage !== t.stage))) return false
     if (filters.parent && (filters.parent !== t.parent || t.type === 'epic')) return false

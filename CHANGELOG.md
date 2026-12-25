@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Add a browser-local Scratch pad with drag, bookmarks, comment editing and filtered reordering.
 - Add scoped epic progress and cross-project member lists to Weaver.
 - Add a six-column Kanban view in Weaver Tickets with guarded drag and keyboard moves.
 - Weaver's Test page lists manual checks and evidence. Test and Inbox share guarded pass, fail and retest decisions with retry support.

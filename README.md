@@ -762,6 +762,13 @@ filter Epics by progress, status or priority. **View members in Tickets**
 includes all selected children, even older finished tickets. Only the server's
 resolved parent counts toward membership.
 
+**Scratch pad** starts empty. Drag a ticket or ticket ID to its rail entry,
+bookmark a ticket in details or use **Add ticket**. Each qualified ticket gets
+one editable comment, saved with its order and edit time in this browser for
+this server. Comments never become ticket notes. Filtering or hiding a project
+keeps saved entries in place. Drag the grip or use Move up and Move down to
+adopt the displayed order for matching entries. Removal offers Undo.
+
 In Tickets, select a title or use the up and down arrows to move through the list.
 Sort from a column heading or the toolbar. Show details on the right, below the list
 or hide them. A ticket shows its criteria, history, parent, members, links and blocking

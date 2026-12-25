@@ -1,11 +1,12 @@
-import {boardSelector, kanban} from './board.js'
+import {boardSelector, kanban, moveIssue} from './board.js'
 import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
 import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
 import {clearChecks, testControls} from './manual.js'
-import {filtered, initialFilters, matches, workspace} from './model.js'
+import {filtered, initialFilters, matches, setPad, workspace} from './model.js'
 import {projects, projectControls} from './projects.js'
 import {detail} from './reader.js'
+import {scratchControls, scratchList} from './scratch.js'
 import {settings} from './settings.js'
 import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, rowLink, stamp, ticketLink, title, toast} from './ui.js'
 import * as views from './views.js'
@@ -15,7 +16,7 @@ const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
 const phone = matchMedia('(max-width: 720px)')
 const detailPages = ['tickets', 'test', 'epics']
-const pages = ['inbox', 'projects', ...detailPages]
+const pages = ['inbox', 'projects', 'scratch', ...detailPages]
 const filters = {}
 let ws, updated, error, loading = false, page = 'inbox', focusID = ''
 let refreshing, reading, loaded
@@ -148,7 +149,7 @@ async function refresh(force = false) {
     if (current !== refreshing) return
     ws = workspace(data, {
       layout: readLocal('directory', null), selected: readLocal('selected', null), later: readLocal('later', []),
-      groomed: new Set(readLocal('groomed', []))
+      scratch: readLocal('scratch', []), groomed: new Set(readLocal('groomed', []))
     })
     updated = new Date()
   } catch (err) {
@@ -177,7 +178,7 @@ function resetConnection(reason) {
   connectionID = performance.timeOrigin + performance.now()
   loading = false
   clearChecks()
-  for (const key of ['inbox', ...detailPages]) filters[key] = initialFilters(key)
+  for (const key of ['inbox', 'scratch', ...detailPages]) filters[key] = initialFilters(key)
   if (connected()) refresh()
   else render()
 }
@@ -227,7 +228,8 @@ function render() {
       return
     }
   }
-  const mode = page === 'tickets' ? boardSelector(board) : ''
+  const mode = page === 'tickets' ? boardSelector(board) : page === 'scratch' ?
+    `<button class="secondary" data-action="pad-add">${icon('plus')}Add ticket</button>` : ''
   const layout = board || !detailPages.includes(page) ? '' : `<div class="segments" role="group" aria-label="Details layout">
     ${[['right', 'panelRight', 'Details on right'], ['bottom', 'bottom', 'Details below'], ['hidden', 'none', 'Hide details']]
       .map(([key, glyph, label]) => `<button data-action="dock" data-value="${key}" aria-pressed="${dock === key}"
@@ -245,6 +247,10 @@ function results() {
   const inbox = page === 'inbox'
   const dest = $('#results')
   $('#total').innerHTML = count(all.length)
+  if (page === 'scratch') {
+    dest.innerHTML = scratchList(ws, all)
+    return
+  }
   if (focusID && !inbox) {
     const wanted = ws.records.get(focusID)
     if (!wanted) {
@@ -375,7 +381,11 @@ function reviewDecision(value) {
   toast(item.status === 'backlog' ? 'Kept in backlog' : 'Revision acknowledged', toggle)
 }
 
-async function moveTicket(ticket, status) {
+async function moveTicket(id, status) {
+  const ticket = ws?.records.get(id)
+  if (!ticket || ticket.status === status) return
+  const issue = moveIssue(ticket, status)
+  if (issue) return toast(issue)
   if (moving || loading) return toast('Wait for the current update to finish.')
   const connection = connectionID
   moving = true
@@ -519,7 +529,7 @@ const projectAction = projectControls(() => ws, layout => {
   const view = viewState()
   const railTop = $('#rail').scrollTop
   saveLocal('directory', layout)
-  ws = workspace(ws.data, {asOf: ws.asOf, layout, later: ws.later, groomed: ws.groomed})
+  ws = workspace(ws.data, {...ws, layout})
   for (const f of Object.values(filters)) {
     if (f.project && !ws.projects.includes(f.project)) f.project = ''
   }
@@ -543,7 +553,25 @@ function closeReader() {
   }
 }
 
+const padAction = scratchControls(() => ws, () => filtered(ws, 'scratch', filters.scratch).result, moveTicket, (entries, manual) => {
+  setPad(ws, entries)
+  if (manual) Object.assign(filters.scratch, {sort:'position', direction:1})
+  if (page === 'scratch') {
+    const view = viewState()
+    render()
+    restoreScroll(view)
+  } else {
+    header()
+    const bookmark = $('#detail [data-action="pad-edit"]')
+    if (bookmark && ws.saved.some(item => item.id === bookmark.dataset.value)) {
+      bookmark.title = 'Edit Scratch pad comment'
+      bookmark.setAttribute('aria-label', bookmark.title)
+    }
+  }
+})
+
 function handle(action, value, control) {
+  if (action.startsWith('pad-')) return padAction(action, value)
   if (action.startsWith('project-')) return projectAction(action, value, control)
   const f = filters[page]
   switch (action) {
@@ -659,5 +687,5 @@ window.addEventListener('hashchange', () => route())
 narrow.addEventListener('change', () => updateRail(!narrow.matches))
 phone.addEventListener('change', render)
 updateRail(!narrow.matches)
-for (const key of ['inbox', ...detailPages]) filters[key] = initialFilters(key)
+for (const key of ['inbox', 'scratch', ...detailPages]) filters[key] = initialFilters(key)
 route()

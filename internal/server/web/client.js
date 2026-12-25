@@ -11,8 +11,10 @@ export function readPreference(key, fallback) {
 export function remember(key, value) {
   try {
     localStorage.setItem('weaver.' + key, JSON.stringify(value))
+    return true
   } catch {
     toast('Preferences could not be saved in this browser.')
+    return false
   }
 }
 
@@ -75,5 +77,5 @@ export function readLocal(name, fallback) {
 }
 
 export function saveLocal(name, value) {
-  remember(server + '.' + name, value)
+  return remember(server + '.' + name, value)
 }

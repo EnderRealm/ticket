@@ -352,3 +352,36 @@ fieldset button { flex: 1 }
   .workspace.bottom { flex-basis: 410px }
   .tabs { min-height: var(--size-compact) }
 }
+
+.ticket-ghost {
+  position: fixed; top: 0; left: 0; pointer-events: none; z-index: var(--layer-ghost);
+  font: var(--id-size)/var(--leading-body) var(--font-mono); color: var(--action);
+  max-width: min(350px,80vw); padding: var(--space-8) var(--space-12);
+  box-shadow: var(--shadow-toast); overflow-wrap: anywhere;
+}
+#rail a.pad-over, .pad-line.pad-over { box-shadow: inset 0 0 0 2px var(--action); background: var(--surface-selected) }
+.pad-line, .pad-meta, .pad-actions { display: flex; align-items: center; gap: var(--space-10) }
+.pad-line { padding: var(--space-14) var(--row-inset) }
+.pad-grip { align-self: stretch; display: grid; place-items: center; touch-action: none; cursor: grab; color: var(--ink-muted); width: var(--control-height) }
+.pad-item, .pad-match { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere }
+.pad-meta { flex-wrap: wrap; margin-bottom: var(--space-6); gap: var(--space-8) }
+.pad-meta .mark { width: var(--size-mark-md); height: var(--size-mark-md) }
+.pad-meta .ticket-id { min-width: 0 }
+.pad-item p { color: var(--ink-secondary); margin-top: var(--space-4); white-space: pre-wrap; overflow-wrap: anywhere }
+.pad-match { justify-content: flex-start; padding: var(--space-8) }
+.pad-actions { gap: 0 }
+#pad-editor { display: grid; gap: var(--space-14); padding-top: var(--space-10) }
+#pad-editor textarea { width: 100%; height: auto }
+@container (max-width: 590px) {
+  .pad-line { display: grid; grid-template-columns: auto minmax(0,1fr); padding-inline: var(--space-8) }
+  .pad-grip { grid-row: span 2 }
+  .pad-actions { grid-column: 2; justify-content: flex-end }
+}
+
+@media (pointer: coarse) {
+  .pad-actions .square { height: var(--size-touch); width: var(--size-touch) }
+}
+@media (max-width: 380px) {
+  [data-action="pad-add"] { padding-inline: var(--space-6) }
+  [data-action="pad-add"] .icon { display: none }
+}

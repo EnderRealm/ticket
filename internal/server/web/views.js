@@ -8,6 +8,7 @@ export function rail(ws, page) {
   const tabs = [
     ['inbox', 'inbox', 'Inbox', ws?.decisions.length],
     ['projects', 'grid', 'Projects'],
+    ['scratch', 'bookmark', 'Scratch pad', ws?.saved.length],
     ['tickets', 'ticket', 'Tickets'],
     ['test', 'lab', 'Test', ws?.tickets.filter(t => t.status === 'testing').length],
     ['epics', 'epic', 'Epics']
@@ -21,7 +22,7 @@ export function rail(ws, page) {
 const kinds = {answer: ['Answer', 'reply'], test: ['Test', 'lab'], grooming: ['Grooming', 'list']}
 const sortLabels = {
   priority: 'Priority', title: 'Title', id: 'ID', project: 'Project', changed: 'Updated',
-  progress: 'Progress', age: 'Waiting', testCount: 'Checks', kind: 'Decision', status: 'Status', type: 'Type'
+  position: 'Manual order', edited: 'Comment edited', progress: 'Progress', age: 'Waiting', testCount: 'Checks', kind: 'Decision', status: 'Status', type: 'Type'
 }
 
 export function toolbar(ws, page, f) {
@@ -33,7 +34,8 @@ export function toolbar(ws, page, f) {
   const projectOptions = [['', 'All selected'], ...ws.projects.map(p => [p, projectName(p)])]
   const states = inbox ? [['', 'All pending'], ['now', 'Up next'], ['later', 'Later']] :
     [['current', 'Active + recent'], ['', 'All statuses'], ...statuses.map(s => [s, title(s)]), ...metricFilters]
-  const sorts = epics ? ['priority','progress','status','project','title','id','changed'] :
+  const sorts = page === 'scratch' ? ['position','edited','title','project','status','priority','id'] :
+    epics ? ['priority','progress','status','project','title','id','changed'] :
     testing ? ['priority','title','project','id','testCount','type','changed'] : inbox ? ['priority', 'project', 'kind', 'age', 'title'] : ['changed', 'priority', 'status', 'project', 'title', 'id', 'type']
   const types = [['', 'All types'], ['feature', 'Features'], ['bug', 'Bugs']]
   if (!inbox) types.push(['epic', 'Epics'])
@@ -43,7 +45,7 @@ export function toolbar(ws, page, f) {
   return `<div class="toolbar">
     ${control('project', 'Project', projectOptions, f.project, 'folder')}
     <label class="query">${icon('search')}<input id="query" type="search" autocomplete="off"
-      placeholder="Search ${page}" aria-label="Search ${page}" value="${escape(f.query)}"></label>
+      placeholder="Search ${title(page).toLowerCase()}" aria-label="Search ${title(page).toLowerCase()}" value="${escape(f.query)}"></label>
     <button type="button" class="square filter-toggle" data-action="filters" aria-expanded="false" aria-label="Filters and sorting">${icon('filter')}</button>
     <div class="filters">
       ${testing ? control('checks', 'Check count', [['','All checks'], ...stepCounts], f.checks, 'lab') : control('status', inbox ? 'Queue' : 'Status', states, f.status, inbox ? 'inbox' : 'all')}
@@ -92,7 +94,7 @@ export function inbox(ws, rows, filters) {
       const [kind, glyph] = kinds[t.kind]
       const detail = t.kind === 'test' ? t.testCount + (t.testCount === 1 ? ' check' : ' checks') :
         t.kind === 'answer' ? 'Needs input' : title(t.status)
-      return `<div class="record inbox-line" data-id="${escape(t.id)}">
+      return `<div class="record inbox-line" draggable="true" data-id="${escape(t.id)}">
         ${opener(t)}${subject(ws, t, t.kind === 'answer' ? t.question : t.title)}
         <div class="decision ${t.kind}"><span>${icon(glyph, 14)}${kind}</span><small>${detail}</small></div>
         ${priority(t)}<time title="${stamp(t.changed)}">${age(t.changed)}</time>
@@ -123,7 +125,7 @@ export function tickets(ws, rows, filters, selected, page) {
       ${heading(filters, 'id')}${heading(filters, 'title', epics ? 'Epic' : 'Ticket')}${heading(filters, testing ? 'testCount' : 'status')}
       ${heading(filters, 'priority')}${heading(filters, epics ? 'progress' : 'type')}${heading(filters, 'changed')}
     </div>
-    ${rows.map(t => `<div class="record ticket-line" data-id="${escape(t.id)}" ${t.id === selected ? 'aria-current="true"' : ''}>
+    ${rows.map(t => `<div class="record ticket-line" draggable="true" data-id="${escape(t.id)}" ${t.id === selected ? 'aria-current="true"' : ''}>
       ${opener(t, page)}<span class="col-id">${idButton(t.id)}</span>${subject(ws, t, t.title)}
       ${testing ? `<span class="test">${t.testCount ? t.testCount + (t.testCount === 1 ? ' check' : ' checks') : 'No steps'}</span>` : badge(t.status)}${priority(t)}${epics ? progress(ws.members.get(t.id)) : typeLabel(t.type)}
       <time title="${stamp(t.changed)}">${new Date(t.changed).toLocaleDateString(undefined, {month:'short', day:'numeric'})}</time>

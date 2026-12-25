@@ -94,6 +94,7 @@ export function detail(ws, t, record, mobile = false) {
   const controls = `<div class="reader-top">
     ${mobile ? button('dismiss', 'Back to ticket list', 'left') : ''}${idButton(t.id)}
     ${record && t.revision && record.precondition === t.revision ? button('edit-ticket', 'Edit ticket', 'edit', t.id) : ''}
+    ${button('pad-edit', ws.saved?.some(item => item.id === t.id) ? 'Edit Scratch pad comment' : 'Add to Scratch pad', 'bookmark', t.id)}
     ${button('url', 'Copy ticket link', 'link', t.id)}${mobile ? '' : button('dismiss', 'Hide details', 'close')}</div>`
   const info = `<h2>${format(t.title)}</h2>
     <div class="metadata">${badge(t.status)}${t.blocked ? badge('blocked') : t.frontier ? badge('frontier','On frontier') : ''}

@@ -1,5 +1,5 @@
 import {icon, mark} from './icons.js'
-import {badge, count, escape, idButton, priority, recordTitle, statuses, title, toast} from './ui.js'
+import {badge, count, escape, idButton, priority, recordTitle, statuses, title} from './ui.js'
 
 export function boardSelector(board, name = 'Kanban') {
   return `<div class="segments view-mode" role="group" aria-label="View">
@@ -67,50 +67,11 @@ export function renderBoard(dest, columns, selected, renderCard) {
 export function kanban(dest, ws, rows, selected, move) {
   const columns = statuses.map(id => ({id, label: badge(id), items: rows.filter(t => t.status === id)}))
   const board = renderBoard(dest, columns, selected, t => card(ws, t, selected))
-  let dragging
-  function clear() {
-    board.querySelector('.over')?.classList.remove('over')
-    board.querySelector('.dragging')?.classList.remove('dragging')
-    dragging = undefined
-  }
-  function change(id, status) {
-    const t = ws.records.get(id)
-    if (!t || status === t.status) return
-    const issue = moveIssue(t, status)
-    if (issue) return toast(issue)
-    move(t, status)
-  }
   board.onchange = event => {
     const select = event.target.closest('.move-status select')
     if (!select) return
     const status = select.value
     select.value = select.closest('.lane').dataset.lane
-    change(select.closest('.board-card').dataset.id, status)
-  }
-  board.ondragstart = event => {
-    const source = event.target.closest('.board-card')
-    if (!source || !source.draggable) return event.preventDefault()
-    dragging = source.dataset.id
-    event.dataTransfer.setData('text/plain', dragging)
-    event.dataTransfer.effectAllowed = 'move'
-    source.classList.add('dragging')
-  }
-  board.ondragover = event => {
-    if (!dragging) return
-    event.preventDefault()
-    board.querySelector('.over')?.classList.remove('over')
-    event.target.closest('.lane')?.classList.add('over')
-  }
-  board.ondragleave = event => {
-    if (!board.contains(event.relatedTarget)) board.querySelector('.over')?.classList.remove('over')
-  }
-  board.ondragend = clear
-  board.ondrop = event => {
-    const status = event.target.closest('.lane')?.dataset.lane
-    const id = dragging
-    clear()
-    if (!status || !id) return
-    event.preventDefault()
-    change(id, status)
+    move(select.closest('.board-card').dataset.id, status)
   }
 }

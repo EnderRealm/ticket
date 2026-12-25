@@ -79,10 +79,10 @@ export function bindDrag(drop) {
   // Native drags can skip the final dragover on a fast crossing, leaving
   // dragend with no drop. Capture the pointer and hit-test the release itself.
   document.addEventListener('dragstart', event => {
-    if (event.target.closest('[data-project]')) event.preventDefault()
+    if (event.target.closest('[data-project]') && !event.target.closest('[data-ticket], .ticket-id')) event.preventDefault()
   })
   document.addEventListener('pointerdown', event => {
-    if (!event.isPrimary || event.button !== 0) return
+    if (!event.isPrimary || event.button !== 0 || event.target.closest('[data-ticket], .ticket-id')) return
     const element = event.target.closest('[data-project]')
     if (!element || (event.pointerType !== 'mouse' && !event.target.closest('.grip'))) return
     pending = {element, id: event.pointerId, x: event.clientX, y: event.clientY}
