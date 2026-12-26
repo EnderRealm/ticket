@@ -34,6 +34,11 @@ import (
 // `pull.rebase` or `core.hooksPath`, any of which changes the push, pull and
 // rebase outcomes the sync tests assert.
 func TestMain(m *testing.M) {
+	// Run through a symlink named tk, this binary is tk; see cutoverStudio.command.
+	if filepath.Base(os.Args[0]) == "tk" {
+		Execute()
+		os.Exit(0)
+	}
 	dir, err := os.MkdirTemp("", "tk-test-cache")
 	if err != nil {
 		panic(err)

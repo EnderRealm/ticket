@@ -916,7 +916,7 @@ The guarantee covers tk's own store resolution and nothing wider. Two things are
 
 ### Hosted mode (`server`)
 
-A machine whose `~/.ticket/config.yaml` names a `server` reads and writes production tickets through that [`tk server`](#the-graph-service-tk-server) instead of a central store of its own. It is opt-in per machine, so it is switched on machine by machine at cutover:
+A machine whose `~/.ticket/config.yaml` names a `server` reads and writes production tickets through that [`tk server`](#the-graph-service-tk-server) instead of a central store of its own. It is opt-in per machine, so it is switched on machine by machine at cutover, by the procedure in [docs/rollout-hosted-tk.md](docs/rollout-hosted-tk.md):
 
 ```yaml
 server: https://tk.enderrealm.com
