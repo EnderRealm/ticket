@@ -889,6 +889,42 @@ func TestHostedAPIMutations(t *testing.T) {
 	}
 }
 
+// An RFC3339 timestamp and a JSON object, which Shuttle records report moves
+// as, are extra-field values over /api: ticket_edit takes them, and ticket_show
+// and the full graph return each exactly as sent.
+func TestAPIEditExtraPunctuation(t *testing.T) {
+	root, ms := fixture(t)
+	srv := start(t, root, ms)
+	const id = "warp/w-0006"
+	set := map[string]any{
+		"report-decided-at": "2026-12-25T01:02:03.000Z",
+		"report-undo":       `{"move":"keep","was":["ready", null],"note":"it's #1: \"a\" & b"}`,
+	}
+	for key, value := range set {
+		mustPost(t, srv.url, clientToken, "ticket_edit", map[string]any{"id": id, "set": map[string]any{key: value}})
+	}
+
+	status, body := apiGet(t, srv.url, clientToken, "/api/graph?full=true")
+	if status != http.StatusOK {
+		t.Fatalf("full graph: %d %s", status, body)
+	}
+	var row map[string]any
+	for _, r := range object(t, body)["tickets"].([]any) {
+		if r := r.(map[string]any); r["id"] == id {
+			row = r
+		}
+	}
+	shown := mustPost(t, srv.url, clientToken, "ticket_show", map[string]any{"id": id})
+	for key, value := range set {
+		if shown[key] != value {
+			t.Errorf("ticket_show %s = %#v, want %q", key, shown[key], value)
+		}
+		if row[key] != value {
+			t.Errorf("full graph %s = %#v, want %q", key, row[key], value)
+		}
+	}
+}
+
 // AC3: a verify run made elsewhere is recorded with its ticket, acceptance ID
 // and candidate; a changed contract refuses it; nothing runs on the server.
 func TestHostedAPIVerificationReport(t *testing.T) {

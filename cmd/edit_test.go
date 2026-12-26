@@ -77,6 +77,58 @@ func TestEditSetsAndRemovesOutputs(t *testing.T) {
 	}
 }
 
+// `tk edit --set` and `tk create --set` take a value holding commas, equals
+// signs and YAML punctuation whole, and refuse a line break or another control
+// character with nothing written.
+func TestSetExtraFieldValues(t *testing.T) {
+	store := editStore(t, "ed-1234")
+
+	for _, value := range []string{"2026-12-25T01:02:03.000Z", `{"move":"keep","was":["a=b", null]}`, "- foo", "a: b #c", " padded ", "null"} {
+		if err := runEditWith(t, "ed-1234", "set", "memo="+value); err != nil {
+			t.Fatalf("tk edit --set memo=%s: %v", value, err)
+		}
+		created, err := createWith(t, store, "Created", "set", "memo="+value)
+		if err != nil {
+			t.Fatalf("tk create --set memo=%s: %v", value, err)
+		}
+		resetFlags(createCmd.Flags())
+		for _, id := range []string{"ed-1234", created} {
+			tk, err := store.Get(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tk.Extra) != 1 || tk.Extra["memo"] != value {
+				t.Errorf("%s Extra = %q, want memo %q alone", id, tk.Extra, value)
+			}
+		}
+	}
+
+	path := filepath.Join(store.Dir, "ed-1234.md")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tickets, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"line\nparent: x", "line\rbreak", "tab\there", "bell\x07", "delete\x7f"} {
+		if err := runEditWith(t, "ed-1234", "title", "Refused", "set", "other=fine", "set", "memo="+value); err == nil || !strings.Contains(err.Error(), "non-printable character") {
+			t.Errorf("tk edit --set with %q: err = %v, want a refusal", value, err)
+		}
+		if _, err := createWith(t, store, "Refused", "set", "memo="+value); err == nil || !strings.Contains(err.Error(), "non-printable character") {
+			t.Errorf("tk create --set with %q: err = %v, want a refusal", value, err)
+		}
+		resetFlags(createCmd.Flags())
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+		t.Errorf("refused edits changed the file (%v):\n%s\nwant\n%s", err, after, before)
+	}
+	if after, err := store.List(); err != nil || len(after) != len(tickets) {
+		t.Errorf("refused creates left %d tickets (%v), want %d", len(after), err, len(tickets))
+	}
+}
+
 func TestEditRejectsInvalidOutput(t *testing.T) {
 	editStore(t, "ed-bad")
 

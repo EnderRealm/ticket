@@ -2508,51 +2508,40 @@ func TestInboxSurfacesParkedQuestion(t *testing.T) {
 	}
 }
 
-func TestEditExtraFieldLeadingIndicatorRefused(t *testing.T) {
+// ticket_create and ticket_edit take the same extra-field values, YAML
+// punctuation included, and refuse the same ones with nothing written.
+func TestExtraFieldValuesOnCreateAndEdit(t *testing.T) {
 	session := testServer(t)
-	ctx := context.Background()
+	id := createTicketID(t, session, map[string]any{"title": "Edited", "type": "feature"})
 
-	result, _ := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "ticket_create",
-		Arguments: map[string]any{"title": "Indicator edit test", "type": "feature"},
-	})
-	text := result.Content[0].(*mcp.TextContent).Text
-	var created map[string]any
-	json.Unmarshal([]byte(text), &created)
-	id := created["id"].(string)
-
-	// The value would serialize as an unquoted `question: - foo`, which Parse
-	// then refuses — the write has to be refused instead.
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "ticket_edit",
-		Arguments: map[string]any{
-			"id":  id,
-			"set": map[string]any{"question": "- foo"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.IsError {
-		t.Fatalf("expected a refusal for a value opening a YAML sequence entry, got %v", result.Content)
+	for _, value := range []string{"2026-12-25T01:02:03.000Z", `{"move":"keep","was":["a=b", null]}`, "- foo", "a: b #c", " padded ", "null"} {
+		created := createTicketID(t, session, map[string]any{"title": "Created", "type": "feature", "set": map[string]any{"memo": value}})
+		callObject(t, session, "ticket_edit", map[string]any{"id": id, "set": map[string]any{"memo": value}})
+		for _, tk := range []string{created, id} {
+			if got := callObject(t, session, "ticket_show", map[string]any{"id": tk})["memo"]; got != value {
+				t.Errorf("%s memo = %#v, want %q", tk, got, value)
+			}
+		}
 	}
 
-	// The ticket file must still be readable.
-	result, err = session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "ticket_show",
-		Arguments: map[string]any{"id": id},
-	})
-	if err != nil {
-		t.Fatal(err)
+	list := map[string]any{"limit": 0}
+	before, total := callObject(t, session, "ticket_show", map[string]any{"id": id}), callObject(t, session, "ticket_list", list)["total"]
+	for _, value := range []string{"line\nparent: x", "line\rbreak", "tab\there", "bell\x07", "delete\x7f"} {
+		set := map[string]any{"other": "fine", "memo": value}
+		for name, args := range map[string]map[string]any{
+			"ticket_create": {"title": "Refused", "type": "feature", "set": set},
+			"ticket_edit":   {"id": id, "title": "Refused", "set": set},
+		} {
+			if text := errorText(t, callTool(t, session, name, args), name); !strings.Contains(text, "non-printable character") {
+				t.Errorf("%s with %q: %s", name, value, text)
+			}
+		}
 	}
-	if result.IsError {
-		t.Fatalf("show error after refused edit: %v", result.Content)
+	if after := callObject(t, session, "ticket_show", map[string]any{"id": id}); !reflect.DeepEqual(after, before) {
+		t.Errorf("refused edits changed the ticket:\ngot  %v\nwant %v", after, before)
 	}
-	text = result.Content[0].(*mcp.TextContent).Text
-	var shown map[string]any
-	json.Unmarshal([]byte(text), &shown)
-	if _, exists := shown["question"]; exists {
-		t.Errorf("question should not be set, got %v", shown["question"])
+	if after := callObject(t, session, "ticket_list", list)["total"]; after != total || total == nil {
+		t.Errorf("refused creates left %v tickets, want %v", after, total)
 	}
 }
 

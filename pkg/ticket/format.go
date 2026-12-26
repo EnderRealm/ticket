@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -481,10 +482,11 @@ func Serialize(t *Ticket) ([]byte, error) {
 }
 
 // splitFrontmatter separates YAML frontmatter from the markdown body.
-// Expects the file to start with "---\n".
+// Expects the file to start with "---\n". A line has no maximum length: an extra
+// field's value is one line however long it is, and a file tk wrote must read.
 func splitFrontmatter(r io.Reader) (front []byte, body string, err error) {
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	scanner.Buffer(make([]byte, 64*1024), math.MaxInt)
 	var state int // 0=before opening ---, 1=in frontmatter, 2=body
 	var frontBuf bytes.Buffer
 	var bodyBuf bytes.Buffer

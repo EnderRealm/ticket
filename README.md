@@ -558,6 +558,8 @@ tk edit <id> --set env=staging        # update
 tk edit <id> --set env=               # remove
 ```
 
+A value is one line of printable ASCII, punctuation included, so a timestamp or a JSON object is stored as given.
+
 Extra fields appear in `tk show` output and, flattened to the top level, in `tk query` JSONL and MCP responses.
 
 Filter the list by an extra field with substring matching:

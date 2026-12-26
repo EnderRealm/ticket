@@ -358,14 +358,17 @@ func ValidateExtraKey(key string) error {
 	return validateKeyChars("extra field key", key)
 }
 
-// ValidateExtraValue checks that value is safe for unquoted YAML serialization.
-// Values allow printable ASCII: letters, digits, spaces, and common punctuation.
-// YAML indicator characters (% ! & * @ ` : # [ ] { } | > ' ") and control
-// characters are rejected to prevent parse failures in writeField output, as is
-// a value opening with `,` or with a bare or space-separated `-` or `?` — yaml
-// reads those as sequence or mapping-key markers rather than text.
+// ValidateExtraValue checks that value is one line of printable ASCII. YAML
+// punctuation is allowed: the serializer quotes a value yaml would not read
+// back as itself (yamlScalar in format.go), so a timestamp or a JSON object
+// round-trips. Line breaks and other control characters are rejected.
 func ValidateExtraValue(value string) error {
-	return validateValueChars("extra field value", value)
+	for _, c := range value {
+		if err := validatePrintableASCII("extra field value", c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ValidateOutputKey checks that key is a valid outputs block key. Character
@@ -378,13 +381,28 @@ func ValidateOutputKey(key string) error {
 	return validateKeyChars("output key", key)
 }
 
-// ValidateOutputValue checks that an outputs value is safe for unquoted YAML
-// serialization, using the same rules as extra field values. Leading and
-// trailing whitespace is rejected as well: the serializer writes values
-// unquoted, so " x " would not round-trip.
+// ValidateOutputValue checks that an outputs value is printable ASCII, and is
+// stricter than ValidateExtraValue: YAML indicator characters
+// (% ! & * @ ` : # [ ] { } | > ' "), a leading `,` and a leading bare or
+// space-separated `-` or `?` are rejected, as is leading or trailing whitespace.
 func ValidateOutputValue(value string) error {
-	if err := validateValueChars("output value", value); err != nil {
-		return err
+	for _, c := range value {
+		if err := validatePrintableASCII("output value", c); err != nil {
+			return err
+		}
+		switch c {
+		case ':', '#', '[', ']', '{', '}', '%', '!', '&', '*', '@', '`', '|', '>', '\'', '"':
+			return fmt.Errorf("output value contains invalid character %q", string(c))
+		}
+	}
+	// `-` and `?` only act as indicators when they open the scalar and stand
+	// alone; `,` always does. yaml skips the space after `key:`, so leading
+	// spaces do not shield the shape. Tabs are already out via the loop above,
+	// leaving space as the only separator.
+	trimmed := strings.TrimLeft(value, " ")
+	if strings.HasPrefix(trimmed, ",") || trimmed == "-" || trimmed == "?" ||
+		strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "? ") {
+		return fmt.Errorf("output value %q starts with YAML indicator %q", value, string(trimmed[0]))
 	}
 	if value != strings.TrimSpace(value) {
 		return fmt.Errorf("output value %q has leading or trailing whitespace", value)
@@ -408,7 +426,7 @@ func ValidateCargoKey(key string) error {
 }
 
 // ValidateCargoValue checks that a cargo annotation is storable. Cargo is human
-// prose naming what flows across a dep edge, so punctuation the extra/outputs
+// prose naming what flows across a dep edge, so punctuation the outputs
 // rules reject is allowed here — format.go serializes the block through yaml.v3,
 // which quotes as needed. Only empty values, non-printable characters (newlines
 // included) and surrounding whitespace are rejected.
@@ -436,24 +454,9 @@ func validateKeyChars(kind, key string) error {
 	return nil
 }
 
-func validateValueChars(kind, value string) error {
-	for _, c := range value {
-		if c < ' ' || c > '~' {
-			return fmt.Errorf("%s contains non-printable character %q", kind, string(c))
-		}
-		switch c {
-		case ':', '#', '[', ']', '{', '}', '%', '!', '&', '*', '@', '`', '|', '>', '\'', '"':
-			return fmt.Errorf("%s contains invalid character %q", kind, string(c))
-		}
-	}
-	// `-` and `?` only act as indicators when they open the scalar and stand
-	// alone; `,` always does. yaml skips the space after `key:`, so leading
-	// spaces do not shield the shape. Tabs are already out via the loop above,
-	// leaving space as the only separator.
-	trimmed := strings.TrimLeft(value, " ")
-	if strings.HasPrefix(trimmed, ",") || trimmed == "-" || trimmed == "?" ||
-		strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "? ") {
-		return fmt.Errorf("%s %q starts with YAML indicator %q", kind, value, string(trimmed[0]))
+func validatePrintableASCII(kind string, c rune) error {
+	if c < ' ' || c > '~' {
+		return fmt.Errorf("%s contains non-printable character %q", kind, string(c))
 	}
 	return nil
 }

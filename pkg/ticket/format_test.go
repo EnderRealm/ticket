@@ -1184,7 +1184,7 @@ func TestCargo_KeyAndValueValidation(t *testing.T) {
 			t.Errorf("ValidateCargoKey(%q) should return error", key)
 		}
 	}
-	// Cargo is prose: punctuation the extra/outputs rules reject is fine here.
+	// Cargo is prose: punctuation the outputs rules reject is fine here.
 	for _, val := range []string{"event schema: the ingest table", "branch #1", "don't break it", "café menü"} {
 		if err := ValidateCargoValue(val); err != nil {
 			t.Errorf("ValidateCargoValue(%q) = %v", val, err)
@@ -1219,17 +1219,24 @@ func TestExtra_InvalidCharsRejected(t *testing.T) {
 		}
 	}
 
-	// Values: YAML indicator characters and control chars rejected.
-	badValues := []string{
+	// Values: control characters and anything outside ASCII rejected.
+	for _, val := range []string{"has\nnewline", "has\rreturn", "has\ttab", "has\x00nul", "has\x1bescape", "has\x7fdelete", "café"} {
+		if err := ValidateExtraValue(val); err == nil {
+			t.Errorf("ValidateExtraValue(%q) should return error", val)
+		}
+	}
+
+	// An outputs value rejects YAML indicator characters as well.
+	badOutputs := []string{
 		"has:colon", "has#hash", "has[bracket", "has{brace",
 		"has\nnewline", "has\rreturn", "has\ttab",
 		"has%percent", "has!bang", "has&amp", "has*star",
 		"has@at", "has`tick", "has|pipe", "has>angle",
 		"has'quote", "has\"dquote", "has]close", "has}close",
 	}
-	for _, val := range badValues {
-		if err := ValidateExtraValue(val); err == nil {
-			t.Errorf("ValidateExtraValue(%q) should return error", val)
+	for _, val := range badOutputs {
+		if err := ValidateOutputValue(val); err == nil {
+			t.Errorf("ValidateOutputValue(%q) should return error", val)
 		}
 	}
 
@@ -1241,7 +1248,8 @@ func TestExtra_InvalidCharsRejected(t *testing.T) {
 		}
 	}
 
-	// Valid values: printable ASCII minus YAML indicators.
+	// Valid values: printable ASCII. TestExtraPunctuationRoundTrip covers the
+	// YAML punctuation.
 	goodValues := []string{"simple value", "abc123", "hello-world_v2", "path/to/file", "a,b,c", "1+2=3", "v2.0 (beta)"}
 	for _, val := range goodValues {
 		if err := ValidateExtraValue(val); err != nil {
@@ -1250,14 +1258,11 @@ func TestExtra_InvalidCharsRejected(t *testing.T) {
 	}
 }
 
-func TestExtra_LeadingIndicatorRejected(t *testing.T) {
-	// writeField emits `key: value` unquoted, and yaml refuses a plain scalar
-	// that opens a sequence entry, a mapping key or a flow separator.
+func TestOutputs_LeadingIndicatorRejected(t *testing.T) {
+	// An outputs value may not open with the shape of a sequence entry, a
+	// mapping key or a flow separator.
 	badValues := []string{"- foo", "-", "? foo", "?", ", foo", ",foo", " - foo", "- "}
 	for _, val := range badValues {
-		if err := ValidateExtraValue(val); err == nil {
-			t.Errorf("ValidateExtraValue(%q) should return error", val)
-		}
 		if err := ValidateOutputValue(val); err == nil {
 			t.Errorf("ValidateOutputValue(%q) should return error", val)
 		}
@@ -1307,6 +1312,79 @@ func TestExtra_LeadingIndicatorGoodValuesRoundTrip(t *testing.T) {
 		}
 		if tk2.Outputs["artifact"] != val {
 			t.Errorf("Outputs[artifact] = %q, want %q", tk2.Outputs["artifact"], val)
+		}
+	}
+}
+
+// Every value ValidateExtraValue accepts reads back as itself through a write
+// and a parse, and no other field of the ticket, the extras either side of it
+// included, is added, lost or changed.
+func TestExtraPunctuationRoundTrip(t *testing.T) {
+	values := []string{
+		// Shapes yaml reads as structure rather than text.
+		"- x", "-", "? x", "?", ", x", "a: b", "a:", ": b", "a #b", "#b", "&a b", "&a", "*a", "!!str x", "!x y", "!!null",
+		"---", "--- x", "...", "|", "|-", ">", ">+2", "%YAML 1.2", "@at", "`tick`", "<<", "=", "[a, b]", "[", "]", "{a: b}", "{", "}", "{}", "[]",
+		// Surrounding spaces.
+		" ", "   ", " x", "x ", "  x: y  ", " - x", " #x",
+		// Scalars yaml gives another type or another spelling.
+		"null", "Null", "~", "true", "True", "false", "yes", "no", "on", "off", "0", "-0", "+1", "007", "0o17", "0x10", "0b11",
+		"1.0", "1.5", "1e3", "1e+06", "1e+21", "1_000", "18446744073709551616", ".5", ".inf", "-.inf", ".nan", "+Inf", "NaN",
+		"2026-12-25T01:02:03.000Z", "2026-12-25T01:02:03Z", "2026-12-25 01:02:03", "2026-12-25", "12:30:45",
+		// Quotes and backslashes.
+		`"`, `""`, `"x"`, `"x`, `x"`, `'`, `''`, `'x'`, `it's`, `\`, `\\`, `\n`, `\"`, `"\u0041"`, `C:\dir\`, `a\`,
+		// JSON, the last value longer than yaml's 1024-character simple key.
+		`{"move":"keep"}`, `{"a": [1, null, "x: y"], "b": {"c": "it's \"q\" #1 \\ \n"}}`, `["a"]`, `"a"`,
+		`{"was":"` + strings.Repeat("a: b, ", 500) + `"}`,
+		// Lines past 1 MiB: one only once its quotes are escaped, one plain.
+		strings.Repeat(`"`, 1<<19), strings.Repeat("x", 1<<20),
+	}
+	for c := ' '; c <= '~'; c++ {
+		s := string(c)
+		values = append(values, s, s+"x", s+" x", "x"+s+"x", "x "+s+" x", "x"+s, "x "+s, s+s+s)
+	}
+
+	const key = "report-undo"
+	base := func() *Ticket {
+		at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		return &Ticket{
+			ID: "t-punct", Status: StatusReady, Type: TypeFeature, Priority: 2,
+			Deps: []string{"a-0001"}, Links: []string{"b-0002"}, Tags: []string{"ui"},
+			Created: at, Updated: at, ExternalRef: "gh-1", Branch: "feature-x", Parent: "proj/epic-0001",
+			Extra:    map[string]string{"env": "prod", "zone": "us-east"},
+			Outputs:  map[string]string{"artifact": "dist/tk"},
+			DepCargo: map[string]string{"a-0001": "the schema"},
+			Title:    "Punctuation", Body: "Description.\n",
+			Notes: []Note{{Timestamp: at, Text: "a note"}},
+		}
+	}
+	roundTrip := func(tk *Ticket) *Ticket {
+		t.Helper()
+		data, err := Serialize(tk)
+		if err != nil {
+			t.Fatalf("Serialize(%q): %v", tk.Extra[key], err)
+		}
+		got, err := Parse(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("Parse after Serialize(%q): %v\n%s", tk.Extra[key], err, data)
+		}
+		return got
+	}
+
+	for _, val := range values {
+		if err := ValidateExtraValue(val); err != nil {
+			t.Errorf("ValidateExtraValue(%q) = %v", val, err)
+			continue
+		}
+		tk := base()
+		tk.Extra[key] = val
+		got := roundTrip(tk)
+		if got.Extra[key] != val {
+			t.Errorf("Extra[%s] = %q, want %q", key, got.Extra[key], val)
+		}
+		want := roundTrip(base())
+		want.Extra[key] = got.Extra[key]
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%q changed another field:\ngot  %+v\nwant %+v", val, got, want)
 		}
 	}
 }
