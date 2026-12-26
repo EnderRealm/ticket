@@ -31,7 +31,11 @@ var idArgs = []string{"id", "dep_id", "target_id"}
 // project, whatever directory the server runs in. A session answers only the
 // caller that opened it, and the tools that run commands are not offered.
 func (a *api) mcpHandler() http.Handler {
-	sessions := auth.RequireBearerToken(sessionOwner, nil)(mcp.NewStreamableHTTPHandler(a.mcpSession, nil))
+	// Results go out as application/json, not as an event stream: the SDK's
+	// client gives up on an event stream line over 1 MiB, and a result is one
+	// line.
+	opts := &mcp.StreamableHTTPOptions{JSONResponse: true}
+	sessions := auth.RequireBearerToken(sessionOwner, nil)(mcp.NewStreamableHTTPHandler(a.mcpSession, opts))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(mcpSessionHeader) == "" {
 			if ns := r.URL.Query().Get("project"); ns != "" && !a.selectable(w, ns) {

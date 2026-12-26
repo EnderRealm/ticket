@@ -75,7 +75,9 @@ type apiClient struct {
 }
 
 // bearer sends a token on every request of an MCP session to a tk server, in
-// the Authorization header alone, as apiClient does.
+// the Authorization header alone, as apiClient does. A JSON answer is read
+// whole here: the SDK's client ends the session when a body it is reading is
+// cancelled or cut off, and fails only the call when the request errs.
 type bearer struct {
 	token string
 }
@@ -83,7 +85,17 @@ type bearer struct {
 func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", "Bearer "+b.token)
-	return http.DefaultTransport.RoundTrip(r)
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err != nil || resp.Header.Get("Content-Type") != "application/json" {
+		return resp, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read the answer: %w", err)
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return resp, nil
 }
 
 // apiError is a refusal the server answered. Kind is the error body's kind

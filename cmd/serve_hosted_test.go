@@ -4,15 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	ticketmcp "github.com/EnderRealm/ticket/v8/internal/mcp"
@@ -303,5 +310,85 @@ func TestHostedMCPVerifyLocality(t *testing.T) {
 	}
 	if after := f.testResults("alpha", "alpha-m001"); after != before {
 		t.Errorf("a direct /mcp call recorded a result:\n%s", after)
+	}
+}
+
+// A result over 1 MiB, the longest event stream line the SDK's client reads,
+// comes back through the adapter as the server's tool produced it, and the
+// session answers the next call.
+func TestServeHostedLargeResult(t *testing.T) {
+	const limit = 1 << 20
+	f := newHostedFixture(t)
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-l001", Title: "Long", Body: "\n" + strings.Repeat("long line ", limit/8) + "\n"})
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-l002", Title: "Short"})
+	main := checkout(t, "alice alpha")
+	adapter, stderr := adapterSession(t, f.client("alice-token", map[string]string{"alpha": main}, project.Config{}), main)
+
+	for _, id := range []string{"alpha/alpha-l001", "alpha/alpha-l002"} {
+		// /api answers with the tool's result and a newline, off no event
+		// stream.
+		resp, err := (&http.Client{Transport: bearer{token: "alice-token"}}).Post(f.url+"/api/ticket_show", "application/json", strings.NewReader(`{"id":"`+id+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("/api/ticket_show %s: %d %v", id, resp.StatusCode, err)
+		}
+		want := strings.TrimSuffix(string(body), "\n")
+		if id == "alpha/alpha-l001" && len(want) <= limit {
+			t.Fatalf("the long result is %d bytes, not over %d", len(want), limit)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		began := time.Now()
+		res, err := adapter.CallTool(ctx, &gomcp.CallToolParams{Name: "ticket_show", Arguments: map[string]any{"id": id}})
+		cancel()
+		if err != nil {
+			t.Errorf("ticket_show %s (%d bytes) after %s: %v\n%s", id, len(want), time.Since(began).Round(time.Millisecond), err, stderr)
+			continue
+		}
+		if got := res.Content[0].(*gomcp.TextContent).Text; res.IsError || got != want {
+			t.Errorf("ticket_show %s: isError %t, %d bytes, want the server's %d", id, res.IsError, len(got), len(want))
+		}
+	}
+}
+
+// A reply cut off partway fails its call alone: the session answers the next.
+func TestServeHostedCutReply(t *testing.T) {
+	f := newHostedFixture(t)
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-l001", Title: "Long", Body: "\n" + strings.Repeat("long line ", 10000) + "\n"})
+	target, err := url.Parse(f.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cut atomic.Bool
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ErrorLog = log.New(io.Discard, "", 0)
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if cut.Load() {
+			resp.Body = io.NopCloser(io.MultiReader(io.LimitReader(resp.Body, 50000), iotest.ErrReader(io.ErrUnexpectedEOF)))
+		}
+		return nil
+	}
+	front := httptest.NewServer(proxy)
+	t.Cleanup(front.Close)
+	f.url = front.URL
+	main := checkout(t, "alice alpha")
+	adapter, _ := adapterSession(t, f.client("alice-token", map[string]string{"alpha": main}, project.Config{}), main)
+
+	show := &gomcp.CallToolParams{Name: "ticket_show", Arguments: map[string]any{"id": "alpha-l001"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cut.Store(true)
+	if res, err := adapter.CallTool(ctx, show); err == nil && !res.IsError {
+		t.Error("the cut reply was answered as a result")
+	} else {
+		t.Logf("cut reply: %v", err)
+	}
+	cut.Store(false)
+	if res, err := adapter.CallTool(ctx, show); err != nil || res.IsError {
+		t.Errorf("the call after the cut reply: %v", err)
 	}
 }

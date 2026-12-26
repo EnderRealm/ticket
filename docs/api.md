@@ -550,7 +550,8 @@ either of which records the run through `/api/verification_reports`. `ticket_sto
 **Results.** A tool's result is exactly what `tk serve` and `POST /api/<tool>` return. A refusal
 is the tool result with `isError: true` and the message `/api` carries in `error`, so the stable
 prefixes apply: `precondition conflict:`, `claim conflict:`, `action conflict:`,
-`snapshot changed:`.
+`snapshot changed:`. A POST that carries a request is answered as `application/json`, never an
+event stream, so a client's bound on an event stream line does not limit a result.
 
 **Recovering a lost reply.** A reply lost with its connection does not say whether the call
 landed, so re-read before retrying: `ticket_show` the ticket, and decide against the
