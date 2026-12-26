@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -75,6 +76,13 @@ func toolObject(t *testing.T, s *gomcp.ClientSession, name string, args map[stri
 	}
 	if err := json.Unmarshal([]byte(text), out); err != nil {
 		t.Fatalf("%s: %v\n%s", name, err, text)
+	}
+}
+
+func toolResultOK(t *testing.T, s *gomcp.ClientSession, name string, args map[string]any) {
+	t.Helper()
+	if text, isErr := toolResult(t, s, name, args); isErr {
+		t.Fatalf("%s %v refused: %s", name, args, text)
 	}
 }
 
@@ -390,5 +398,165 @@ func TestServeHostedCutReply(t *testing.T) {
 	cut.Store(false)
 	if res, err := adapter.CallTool(ctx, show); err != nil || res.IsError {
 		t.Errorf("the call after the cut reply: %v", err)
+	}
+}
+
+// noteCount is how many of the ticket's notes on the service store read text.
+func (f *hostedFixture) noteCount(ns, id, text string) int {
+	f.t.Helper()
+	tk, err := f.store(ns).Get(id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	n := 0
+	for _, note := range tk.Notes {
+		if note.Text == text {
+			n++
+		}
+	}
+	return n
+}
+
+// A tk server restart costs the adapter nothing: the next call opens a new
+// session in the same project, whether it is a read, a ticket_verify or a
+// write, and a write sent once is applied once.
+func TestHostedAdapterReconnects(t *testing.T) {
+	f := newHostedFixture(t)
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-r001", Title: "Outlives the server", Body: "\n## Acceptance Criteria\n\n- The marker is written.\n  verify: touch reconnect-ran\n"})
+	// A bare ID resolved outside the first session's project is ambiguous.
+	f.seed("beta", &ticket.Ticket{ID: "alpha-r001", Title: "Beta's namesake"})
+	main := checkout(t, "alice alpha")
+	adapter, stderr := adapterSession(t, f.client("alice-token", map[string]string{"alpha": main}, project.Config{VerifyAllow: []string{"touch"}}), main)
+
+	read := func(when string) {
+		t.Helper()
+		var shown struct {
+			ID string `json:"id"`
+		}
+		toolObject(t, adapter, "ticket_show", map[string]any{"id": "alpha-r001"}, &shown)
+		if shown.ID != "alpha/alpha-r001" {
+			t.Errorf("ticket_show %s: id %q", when, shown.ID)
+		}
+	}
+	read("before a restart")
+
+	f.restart()
+	read("after a restart")
+
+	f.restart()
+	var report ticket.VerifyReport
+	toolObject(t, adapter, "ticket_verify", map[string]any{"id": "alpha-r001"}, &report)
+	if !report.OK || report.RecordError != "" || !exists(filepath.Join(main, "reconnect-ran")) {
+		t.Errorf("ticket_verify after a restart: %+v\n%s", report, stderr)
+	}
+	if got := f.testResults("alpha", "alpha-r001"); !strings.Contains(got, "- PASS (exit 0): The marker is written.") {
+		t.Errorf("the run after a restart was not recorded:\n%s", got)
+	}
+
+	f.restart()
+	toolResultOK(t, adapter, "ticket_add_note", map[string]any{"id": "alpha-r001", "text": "first after a restart"})
+	if n := f.noteCount("alpha", "alpha-r001", "first after a restart"); n != 1 {
+		t.Errorf("the note sent once after a restart is on the ticket %d times", n)
+	}
+
+	// Calls that meet the lost session together.
+	f.restart()
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			res, err := adapter.CallTool(context.Background(), &gomcp.CallToolParams{Name: "ticket_add_note", Arguments: map[string]any{"id": "alpha-r001", "text": "together " + strconv.Itoa(i)}})
+			if err != nil || res.IsError {
+				t.Errorf("concurrent note %d after a restart: %v", i, err)
+			}
+		})
+	}
+	wg.Wait()
+	for i := range 8 {
+		if n := f.noteCount("alpha", "alpha-r001", "together "+strconv.Itoa(i)); n != 1 {
+			t.Errorf("concurrent note %d is on the ticket %d times", i, n)
+		}
+	}
+
+	// A call made while the server is down fails, is not queued, and does not
+	// cost the adapter the calls after it.
+	f.stop()
+	down := &gomcp.CallToolParams{Name: "ticket_add_note", Arguments: map[string]any{"id": "alpha-r001", "text": "while down"}}
+	if res, err := adapter.CallTool(context.Background(), down); err == nil && !res.IsError {
+		t.Error("a write was answered with the server down")
+	}
+	f.start(strings.TrimPrefix(f.url, "http://"))
+	read("once the server is back")
+	if n := f.noteCount("alpha", "alpha-r001", "while down"); n != 0 {
+		t.Errorf("the note sent while the server was down is on the ticket %d times", n)
+	}
+}
+
+// A call the server ran whose session is lost under it is an error, never a
+// second application, and the calls after it get a new session.
+func TestHostedAdapterUnknownOutcome(t *testing.T) {
+	f := newHostedFixture(t)
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-u001", Title: "Noted once"})
+	target, err := url.Parse(f.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// In front of the server: the "held" note's answer waits for release, the
+	// "refused" note is answered 404 once and never reaches the server, and
+	// the "broken" note runs and is answered 500.
+	var refused atomic.Bool
+	ran, release := make(chan struct{}), make(chan struct{})
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		switch {
+		case bytes.Contains(body, []byte("held note")):
+			answer := httptest.NewRecorder()
+			proxy.ServeHTTP(answer, r)
+			close(ran)
+			<-release
+			w.Header().Set("Content-Type", answer.Header().Get("Content-Type"))
+			w.Write(answer.Body.Bytes())
+		case bytes.Contains(body, []byte("refused note")) && refused.CompareAndSwap(false, true):
+			http.Error(w, "session not found", http.StatusNotFound)
+		case bytes.Contains(body, []byte("broken note")):
+			proxy.ServeHTTP(httptest.NewRecorder(), r)
+			http.Error(w, "broken", http.StatusInternalServerError)
+		default:
+			proxy.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(front.Close)
+	f.url = front.URL
+	main := checkout(t, "alice alpha")
+	adapter, _ := adapterSession(t, f.client("alice-token", map[string]string{"alpha": main}, project.Config{}), main)
+	note := func(text string) error {
+		res, err := adapter.CallTool(context.Background(), &gomcp.CallToolParams{Name: "ticket_add_note", Arguments: map[string]any{"id": "alpha-u001", "text": text}})
+		if err == nil && res.IsError {
+			t.Errorf("%s refused: %s", text, res.Content[0].(*gomcp.TextContent).Text)
+		}
+		return err
+	}
+
+	held := make(chan error, 1)
+	go func() { held <- note("held note") }()
+	<-ran
+	if err := note("refused note"); err != nil {
+		t.Errorf("the note the server answered 404: %v", err)
+	}
+	close(release)
+	if err := <-held; err == nil {
+		t.Error("the note in flight on the lost session was answered as a result")
+	}
+	if err := note("broken note"); err == nil {
+		t.Error("the note answered 500 was answered as a result")
+	}
+	if err := note("last note"); err != nil {
+		t.Errorf("the note after the lost sessions: %v", err)
+	}
+	for _, text := range []string{"held note", "refused note", "broken note", "last note"} {
+		if n := f.noteCount("alpha", "alpha-u001", text); n != 1 {
+			t.Errorf("the %s is on the ticket %d times", text, n)
+		}
 	}
 }

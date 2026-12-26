@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -86,9 +85,9 @@ func init() {
 
 // serveHosted is tk serve in hosted mode: a stdio adapter onto a session on
 // the server's /mcp, opened for the project the working directory resolves to
-// when the server holds it, and for no project otherwise. ticket_verify runs
-// here, in this machine's checkout. It holds no store and starts no sync or
-// journal watch.
+// when the server holds it, and for no project otherwise, and opened again
+// there when the server has lost it. ticket_verify runs here, in this
+// machine's checkout. It holds no store and starts no sync or journal watch.
 func serveHosted(ctx context.Context) error {
 	namespaces, err := hosted.namespaces()
 	if err != nil {
@@ -100,13 +99,7 @@ func serveHosted(ctx context.Context) error {
 	if name, _ := project.ResolveName(cfg, cwd, ""); slices.Contains(namespaces, name) {
 		endpoint += "?" + url.Values{"project": {name}}.Encode()
 	}
-	transport := &gomcp.StreamableClientTransport{
-		Endpoint:   endpoint,
-		HTTPClient: &http.Client{Transport: bearer{token: hosted.token}},
-		// The adapter forwards no server-initiated message.
-		DisableStandaloneSSE: true,
-	}
-	remote, err := gomcp.NewClient(&gomcp.Implementation{Name: "tk", Version: version()}, nil).Connect(ctx, transport, nil)
+	remote, err := mcp.OpenRemote(ctx, endpoint, bearer{token: hosted.token}, version())
 	if err != nil {
 		return fmt.Errorf("tk server %s: open an MCP session: %w", hosted.server, err)
 	}

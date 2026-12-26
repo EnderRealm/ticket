@@ -560,8 +560,8 @@ landed, so re-read before retrying: `ticket_show` the ticket, and decide against
 conflict:`, and `ticket_apply_action` with the same `action_id` (or `ticket_discover` with the
 same `finding_key`) and content answers `replayed: true` and applies nothing twice. A
 verification started through the adapter is recovered with `ticket_verify_status` and the
-ticket `id`, never another start. A session the server no longer has answers `404`; open a new
-one.
+ticket `id`, never another start. A session the server no longer has answers `404`, before any
+tool runs; open a new one and send the call again. The adapter below does both itself.
 
 ### `tk serve` in hosted mode
 
@@ -578,3 +578,9 @@ through `/api/verification_reports`. The result names the directory and the `acc
 Jobs belong to the adapter's stdio session: `ticket_verify_cancel` stops one, and a disconnect
 stops them all. `ticket_store_info`'s `verify_policy` is this machine's. The adapter holds no
 store and runs no sync or journal watch.
+
+A server restart loses the adapter's session and not the adapter. The next call opens a new
+session for the same project and is sent on it, once, because the server ran nothing for it. A
+call the server may have run is never sent again: it fails, and is recovered as a lost reply
+(above). A call made while the server is down fails and is not queued. The tools offered stay
+those listed when `tk serve` started.

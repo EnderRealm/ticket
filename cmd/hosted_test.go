@@ -58,6 +58,9 @@ type hostedFixture struct {
 	root        string
 	serviceRepo map[string]string
 	url         string
+	// The running tk server: the clients it admits, and what stops it.
+	clients *server.Clients
+	stop    func()
 }
 
 // tkRun is one CLI process's outcome.
@@ -112,22 +115,41 @@ func newHostedFixture(t *testing.T) *hostedFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	f.clients = cl
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() {
+		f.stop()
+		log.SetOutput(os.Stderr)
+	})
+	f.start("127.0.0.1:0")
+	return f
+}
+
+// start serves the store at addr from a tk server with no memory of an
+// earlier one, as a new process has none.
+func (f *hostedFixture) start(addr string) {
+	f.t.Helper()
+	f.stop = func() {}
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
 	f.url = "http://" + ln.Addr().String()
-	log.SetOutput(io.Discard)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	live := ticket.NewLive(ticket.NewMultiStore(filepath.Join(f.root, "tickets")))
-	go func() { done <- server.Serve(ctx, live, f.root, cl, ln, nil, "test") }()
-	t.Cleanup(func() {
+	go func() { done <- server.Serve(ctx, live, f.root, f.clients, ln, nil, "test") }()
+	f.stop = func() {
 		cancel()
 		<-done
-		log.SetOutput(os.Stderr)
-	})
-	return f
+	}
+}
+
+// restart stops the tk server and starts another at the same URL.
+func (f *hostedFixture) restart() {
+	f.t.Helper()
+	f.stop()
+	f.start(strings.TrimPrefix(f.url, "http://"))
 }
 
 // checkout is a git repository whose checkout.txt says whose it is.
