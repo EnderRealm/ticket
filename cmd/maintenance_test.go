@@ -187,6 +187,124 @@ func TestServerCommandRegistered(t *testing.T) {
 	}
 }
 
+// A tk server that refuses to start has run no maintenance: it never took the
+// maintenance lock, and an uncommitted ticket and a pushed Closes: commit are
+// left for the next cycle, which commits, pushes, journals and lands them.
+func TestRefusedServerRunsNoMaintenance(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// refuse sets up what the start refuses and returns what undoes it.
+		refuse  func(t *testing.T, storeRoot string) func()
+		wantErr string
+	}{
+		{"TK_SOURCE set", func(t *testing.T, storeRoot string) func() {
+			t.Setenv(ticket.SourceEnv, "someone")
+			return func() { os.Unsetenv(ticket.SourceEnv) }
+		}, ticket.SourceEnv},
+		{"graph cannot be built", func(t *testing.T, storeRoot string) func() {
+			if os.Geteuid() == 0 {
+				t.Skip("root lists every directory")
+			}
+			dir := filepath.Join(storeRoot, "tickets")
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatal(err)
+			}
+			undo := func() { os.Chmod(dir, 0o755) }
+			t.Cleanup(undo)
+			return undo
+		}, "build the ticket graph"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storeRoot, bare := syncedStore(t)
+			repo := checkout(t, "proj")
+			maintainedStudio(t, storeRoot, repo, "1h")
+			log.SetOutput(io.Discard)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			projStore := ticket.NewProjectFileStore(filepath.Join(storeRoot, "tickets", "proj"), "proj")
+			mkCentral(t, projStore, "landed-0001", ticket.TypeFeature, ticket.StatusReady, "")
+			repoBare := t.TempDir()
+			runGit(t, repoBare, "init", "--bare", "-q")
+			runGit(t, repo, "remote", "add", "origin", repoBare)
+			commitClosing(t, repo, "landed-0001")
+			runGit(t, repo, "push", "-q", "-u", "origin", "HEAD")
+
+			gitState := func() string {
+				var b strings.Builder
+				for _, args := range [][]string{
+					{"-C", storeRoot, "rev-parse", "HEAD"},
+					{"-C", bare, "rev-parse", "HEAD"},
+					{"-C", storeRoot, "status", "--porcelain", "-uall"},
+				} {
+					out, err := execCommand("git", args...)
+					if err != nil {
+						t.Fatalf("git %v: %v", args, err)
+					}
+					b.WriteString(out + "\n")
+				}
+				return b.String()
+			}
+			before := gitState()
+
+			store, root, err := serveStore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			clients := maintenanceClients(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			undo := tc.refuse(t, storeRoot)
+			err = runServer(ctx, store, root, clients, ln)
+			undo()
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("runServer = %v, want a refusal naming %q", err, tc.wantErr)
+			}
+
+			// Every cycle takes the lock first, so its file is there if one
+			// so much as began.
+			lockPath, err := maintenanceLockPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+				t.Errorf("a refused start took the maintenance lock: stat %s: %v", lockPath, err)
+			}
+			if after := gitState(); after != before {
+				t.Errorf("a refused start changed the store's HEAD, remote or uncommitted files:\n--- before\n%s--- after\n%s", before, after)
+			}
+			if entries, err := journal.ReadEntries("proj"); err != nil || len(entries) != 0 {
+				t.Errorf("journal after a refused start = %+v, %v; want none", entries, err)
+			}
+			if tk, err := projStore.Get("landed-0001"); err != nil {
+				t.Error(err)
+			} else if tk.Status != ticket.StatusReady || landingNotes(tk) != 0 {
+				t.Errorf("a refused start landed landed-0001: status %s", tk.Status)
+			}
+
+			// With the refusal's cause gone, one cycle does all of it.
+			m, err := newMaintenance()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(m.release)
+			m.tick(context.Background())
+			if tk, err := projStore.Get("landed-0001"); err != nil || tk.Status != ticket.StatusDone {
+				t.Errorf("landed-0001 after a cycle = %+v, %v; want it landed", tk, err)
+			}
+			if entries, err := journal.ReadEntries("proj"); err != nil || len(entries) == 0 {
+				t.Errorf("journal after a cycle = %+v, %v; want the commit", entries, err)
+			}
+			if _, err := execCommand("git", "-C", bare, "show", "HEAD:tickets/proj/landed-0001.md"); err != nil {
+				t.Errorf("the cycle did not push landed-0001: %v", err)
+			}
+		})
+	}
+}
+
 // One tk server and a second contender share Studio. With /mcp clients coming
 // and going, the server alone runs cycles and the contender none, reporting
 // the server's pid; cycles continue with no client connected; and once the
@@ -396,7 +514,8 @@ func TestHostedSyncRecovery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	live := ticket.NewLive(ticket.NewMultiStore(filepath.Join(storeRoot, "tickets")))
-	go func() { served <- server.Serve(ctx, live, storeRoot, maintenanceClients(t), ln, m.Status, "test") }()
+	start := func() (func() server.MaintenanceStatus, error) { return m.Status, nil }
+	go func() { served <- server.Serve(ctx, live, storeRoot, maintenanceClients(t), ln, start, "test") }()
 	t.Cleanup(func() {
 		cancel()
 		<-served

@@ -95,18 +95,19 @@ func init() {
 // runServer serves ln until ctx is done, running the machine's maintenance
 // loop beside it for the server's lifetime rather than any client's, and
 // returns once both have stopped, or maintenanceStopTimeout after the server
-// has, so the lock is free for another process.
+// has, so the lock is free for another process. A start that server.Serve
+// refuses never starts the loop, and so leaves the store and its tickets as
+// they were.
 func runServer(ctx context.Context, store *ticket.MultiStore, root string, clients *server.Clients, ln net.Listener, options ...server.Option) error {
-	m, err := startMaintenance(ctx, "server", syncInterval())
-	if err != nil {
-		ln.Close()
-		return err
+	var m *maintenance
+	start := func() (func() server.MaintenanceStatus, error) {
+		var err error
+		if m, err = startMaintenance(ctx, "server", syncInterval()); m == nil {
+			return nil, err
+		}
+		return m.Status, nil
 	}
-	var status func() server.MaintenanceStatus
-	if m != nil {
-		status = m.Status
-	}
-	err = server.Serve(ctx, ticket.NewLive(store), root, clients, ln, status, version(), options...)
+	err := server.Serve(ctx, ticket.NewLive(store), root, clients, ln, start, version(), options...)
 	if m != nil {
 		m.stop()
 	}
