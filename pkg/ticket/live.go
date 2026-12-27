@@ -3,6 +3,7 @@ package ticket
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -10,17 +11,20 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // Live is one central store's graph held across reads, for a long-running
 // server whose clients should all see one reading rather than each building
 // its own.
 //
-// Every read revalidates: it takes the shared store lock, stats exactly what a
-// snapshot reads, and returns the graph it already holds when nothing changed,
-// rebuilding under the same hold when anything did. Writers outside this
-// process — `tk serve`, the CLI, the commit watcher, a hand edit — keep writing
-// the markdown directly, and the next read sees them without being told.
+// Every read revalidates: it stats exactly what a snapshot reads and returns
+// the graph it already holds when nothing changed, without the store lock, so
+// reads of an unchanged store never hold up a writer. When anything did change
+// it rebuilds under the shared store lock, one reader at a time. Writers
+// outside this process — `tk serve`, the CLI, the commit watcher, a hand edit
+// — keep writing the markdown directly, and the next read sees them without
+// being told.
 //
 // Writes do not go through Live. They go through Store() and the existing
 // entry points (Mutate, ApplyAction, ClaimTicket, SaveEdit, Create, Delete),
@@ -41,6 +45,8 @@ type Live struct {
 	snap        *Snapshot
 	fingerprint string
 	builds      int
+	timedOutAt  time.Time // when a read last gave up on the store lock
+	timeoutErr  error     // and what it returned
 }
 
 // NewLive returns a Live over the central store m is rooted in. Nothing is
@@ -70,25 +76,53 @@ func (l *Live) Builds() int {
 }
 
 // Snapshot returns the current graph: the one already held when the store is
-// unchanged since it was built, otherwise a fresh one. The fingerprint is
-// taken before the rebuild reads, so a file written by a writer that does not
-// take the store lock between the two is seen as a change on the next read
-// rather than cached under the newer fingerprint. Concurrent reads in this
-// process share one check and at most one rebuild.
+// unchanged since it was built, otherwise a fresh one. Concurrent reads in this
+// process take turns, so they have at most one shared hold on the store lock
+// between them, and one that queued behind a rebuild reuses its graph.
+//
+// The first check needs no store lock. A write changes the stat of every file
+// it touches, so a scan that matches the held fingerprint found each file as
+// the held graph read it, and the held graph was the store's state when the
+// scan began. A write that finished before the read is therefore always seen,
+// and one still in progress is either seen, and waited for under the lock, or
+// ordered after this read.
+//
+// The fingerprint cached is the one taken under the lock and before the rebuild
+// reads, so a file written by a writer that does not take the store lock
+// between the two is seen as a change on the next read rather than cached under
+// the newer fingerprint.
+//
+// A read that has to wait for the store lock keeps the others queued behind it.
+// If it times out, those already queued fail with it rather than each waiting
+// storeLockTimeout in turn.
 func (l *Live) Snapshot() (*Snapshot, error) {
+	queuedAt := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fingerprint, err := l.c.fingerprint()
+	if err != nil {
+		return nil, err
+	}
+	if l.snap != nil && fingerprint == l.fingerprint {
+		return l.snap, nil
+	}
+	if queuedAt.Before(l.timedOutAt) {
+		return nil, l.timeoutErr
+	}
+
 	path, err := l.c.lockPath()
 	if err != nil {
 		return nil, err
 	}
 	release, err := acquireStoreLock(path, false)
 	if err != nil {
+		if errors.Is(err, ErrStoreLockTimeout) {
+			l.timedOutAt, l.timeoutErr = time.Now(), err
+		}
 		return nil, err
 	}
 	defer release()
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	fingerprint, err := l.c.fingerprint()
+	fingerprint, err = l.c.fingerprint()
 	if err != nil {
 		return nil, err
 	}
