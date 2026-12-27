@@ -13,9 +13,10 @@ import (
 var claimCmd = &cobra.Command{
 	Use:   "claim <id> --owner <label> [--ttl 2h] [--takeover]",
 	Short: "Claim a ticket for a bounded time",
-	Long: `Claim a ticket: a lease saying --owner is working it now, on this machine,
-until --ttl from now (default 2h). A claim is live while now is before its
-expiry, so one whose owner died stops counting by itself.
+	Long: `Claim a ticket: a lease saying --owner is working it now, on this machine (in
+hosted mode, the server's), until --ttl from now (default 2h). A claim is live
+while now is before its expiry, so one whose owner died stops counting by
+itself.
 
 The owner's own live claim is renewed. Another owner's live claim refuses the
 claim with "claim conflict:", naming that owner, its machine and its expiry, and
@@ -76,7 +77,13 @@ func runClaim(cmd *cobra.Command, args []string) error {
 	ttl, _ := cmd.Flags().GetDuration("ttl")
 	takeover, _ := cmd.Flags().GetBool("takeover")
 
-	res, err := ticket.ClaimTicket(TicketStore(), args[0], owner, ttl, takeover)
+	claim := func(id, owner string, ttl time.Duration, takeover bool) (*ticket.ClaimResult, error) {
+		return ticket.ClaimTicket(TicketStore(), id, owner, ttl, takeover)
+	}
+	if hosted != nil {
+		claim = claimHosted
+	}
+	res, err := claim(args[0], owner, ttl, takeover)
 	if err != nil {
 		return claimRefusal(err)
 	}
@@ -105,7 +112,13 @@ func runRelease(cmd *cobra.Command, args []string) error {
 
 	owner, _ := cmd.Flags().GetString("owner")
 
-	res, err := ticket.ReleaseTicket(TicketStore(), args[0], owner)
+	release := func(id, owner string) (*ticket.ReleaseResult, error) {
+		return ticket.ReleaseTicket(TicketStore(), id, owner)
+	}
+	if hosted != nil {
+		release = releaseHosted
+	}
+	res, err := release(args[0], owner)
 	if err != nil {
 		return claimRefusal(err)
 	}
@@ -127,4 +140,39 @@ func runRelease(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("Released %s's claim on %s\n", owner, res.Ticket.ID)
 	return nil
+}
+
+// claimHosted is ClaimTicket through the server's ticket_claim. The ttl is
+// always sent, so one too short to be a lease is refused as it is locally
+// rather than read as the default.
+func claimHosted(id, owner string, ttl time.Duration, takeover bool) (*ticket.ClaimResult, error) {
+	ns, err := hostedScope()
+	if err != nil {
+		return nil, err
+	}
+	var res struct {
+		Ticket   remoteTicket  `json:"ticket"`
+		Claim    ticket.Claim  `json:"claim"`
+		Replaced *ticket.Claim `json:"replaced"`
+	}
+	if err := hosted.call("ticket_claim", map[string]any{"id": hostedRef(ns, id), "owner": owner, "ttl": ttl.String(), "takeover": takeover}, &res); err != nil {
+		return nil, err
+	}
+	return &ticket.ClaimResult{Ticket: res.Ticket.ticket(localID(res.Ticket.ID)), Claim: res.Claim, Replaced: res.Replaced}, nil
+}
+
+// releaseHosted is ReleaseTicket through the server's ticket_release.
+func releaseHosted(id, owner string) (*ticket.ReleaseResult, error) {
+	ns, err := hostedScope()
+	if err != nil {
+		return nil, err
+	}
+	var res struct {
+		Ticket   remoteTicket  `json:"ticket"`
+		Released *ticket.Claim `json:"released"`
+	}
+	if err := hosted.call("ticket_release", map[string]any{"id": hostedRef(ns, id), "owner": owner}, &res); err != nil {
+		return nil, err
+	}
+	return &ticket.ReleaseResult{Ticket: res.Ticket.ticket(localID(res.Ticket.ID)), Released: res.Released}, nil
 }

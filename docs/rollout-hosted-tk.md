@@ -166,7 +166,7 @@ Prepare the launchd job for stage 3, with the same command and without `TK_STORE
 - **Agent sessions.** End every session that has a `tk serve`, on every machine. A session cannot be moved: its `tk serve` keeps the old code and the old store for as long as it lives. Finish or park running `/work` runs first.
 - **Shuttle and weft.** Let runs finish, then stop shuttle's daemon, watchdog and updater, so nothing starts another. *Not rehearsed: it needs shuttle's own jobs.*
 - **Loom.** Close `loom ui`. Loom (read at v1.15.0) only reads the store itself; filing a ticket candidate from `loom ui` runs the `tk` command, which the gate would see only while it runs. Loom's daemons can stay up.
-- **Claims.** A live claim is ticket data and moves with the store. `tk claim` and `tk release` do not run on a hosted machine, so release now any claim whose session has ended.
+- **Claims.** A live claim is ticket data and moves with the store. Release now any claim whose session has ended; after the switch `tk release` does it through the service.
 - **Second clones.** In each, run `tk sync`. If it reports `sync blocked`, resolve it as in [An edit conflicts](#an-edit-conflicts). Leave the clone in place afterwards.
 - **Cloud sessions.** Commit warp's `TICKET_ACCESS=hosted` (`scripts/cloud-session.sh`), then end every running cloud session. One started earlier holds its own clone and can push to the store's remote. Check that each has pushed, since its clone goes with it.
 - **The watcher.** Stop it with the version that started it, or a newer one, while `server` is still unset:

@@ -964,13 +964,14 @@ func TestHostedCutoverRecovery(t *testing.T) {
 	for _, m := range []struct{ home, dir string }{{s.op, alpha}, {laptop, laptopAlpha}} {
 		for _, args := range [][]string{
 			{"create", lost}, {"edit", "leaf-a001", "--title", lost}, {"dep", "leaf-a001", "land-a002"},
-			{"land", "leaf-a001", "--commit", "0123456789abcdef0123456789abcdef01234567"}, {"serve"},
+			{"land", "leaf-a001", "--commit", "0123456789abcdef0123456789abcdef01234567"},
+			{"claim", "leaf-a001", "--owner", "x"}, {"release", "leaf-a001", "--owner", "x"}, {"serve"},
 		} {
 			if r := tk(t, m.home, m.dir, nil, args...); r.code == 0 || !strings.Contains(r.stderr, "tk server "+s.url+" is unreachable") {
 				t.Errorf("tk %s with the service down exited %d: %s", strings.Join(args, " "), r.code, r.stderr)
 			}
 		}
-		for _, args := range [][]string{{"sync"}, {"watch", "run", "--once"}, {"watch", "start"}, {"claim", "leaf-a001", "--owner", "x"}} {
+		for _, args := range [][]string{{"sync"}, {"watch", "run", "--once"}, {"watch", "start"}} {
 			if r := tk(t, m.home, m.dir, nil, args...); r.code == 0 || !strings.Contains(r.stderr, "does not run in hosted mode") {
 				t.Errorf("tk %s with the service down exited %d: %s", strings.Join(args, " "), r.code, r.stderr)
 			}

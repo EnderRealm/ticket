@@ -39,7 +39,7 @@ func hostedCommands() map[*cobra.Command]bool {
 		statusCmd: true, queryCmd: true, showCmd: true, lsCmd: true, frontierCmd: true,
 		criteriaCmd: true, verifyCmd: true, landCmd: true, passCmd: true, failCmd: true,
 		retestCmd: true, createCmd: true, editCmd: true, addNoteCmd: true, depCmd: true,
-		attachCmd: true, initCmd: true, serveCmd: true,
+		attachCmd: true, claimCmd: true, releaseCmd: true, initCmd: true, serveCmd: true,
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -454,6 +455,91 @@ func TestHostedCLIProjectResolution(t *testing.T) {
 	}
 }
 
+// claimVariance is what two runs of the same claim commands differ in: the
+// clock, and the machine a claim names, which is the server's for one made
+// through it.
+var claimVariance = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ|on \S+ until|on \S+, which|"machine": "[^"]+"`)
+
+func TestHostedCLIClaims(t *testing.T) {
+	f := newHostedFixture(t)
+	// The same ticket in two projects: the client claims alpha's through the
+	// server, and the oracle beta's on the local store.
+	for _, ns := range []string{"alpha", "beta"} {
+		f.seed(ns, &ticket.Ticket{ID: "leaf-c001", Title: "Claimed"})
+	}
+	dir := checkout(t, "alice alpha")
+	alice := f.client("alice-token", map[string]string{"alpha": dir}, project.Config{})
+	held := func() *ticket.Claim {
+		t.Helper()
+		tk, err := f.store("alpha").Get("leaf-c001")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ticket.ClaimOf(tk)
+	}
+
+	for _, step := range []struct {
+		args   []string
+		holder string
+		ttl    time.Duration
+		prints string
+	}{
+		{[]string{"claim", "leaf-c001", "--owner", "run-1", "--ttl", "30m"}, "run-1", 30 * time.Minute, "Claimed leaf-c001 for run-1"},
+		{[]string{"claim", "leaf-c001", "--owner", "run-1", "--ttl", "90m", "--json"}, "run-1", 90 * time.Minute, `"claim"`},
+		{[]string{"claim", "leaf-c001", "--owner", "run-2", "--takeover", "--json"}, "run-2", ticket.DefaultClaimTTL, `"replaced"`},
+		{[]string{"claim", "leaf-c001", "--owner", "run-1", "--takeover"}, "run-1", ticket.DefaultClaimTTL, "Replaced the claim of run-2"},
+		{[]string{"release", "leaf-c001", "--owner", "run-1", "--json"}, "", 0, `"released"`},
+		{[]string{"release", "leaf-c001", "--owner", "run-1", "--json"}, "", 0, `"id"`},
+		{[]string{"release", "leaf-c001", "--owner", "run-1"}, "", 0, "holds no claim"},
+		{[]string{"claim", "leaf-c001", "--owner", "run-3"}, "run-3", ticket.DefaultClaimTTL, "Claimed"},
+		{[]string{"release", "leaf-c001", "--owner", "run-3"}, "", 0, "Released run-3's claim"},
+	} {
+		name := "tk " + strings.Join(step.args, " ")
+		start := time.Now().Truncate(time.Second)
+		got := ok(t, alice, dir, step.args...)
+		end := time.Now()
+		want := ok(t, f.serviceHome, f.serviceRepo["beta"], step.args...)
+		if claimVariance.ReplaceAllString(got, "*") != claimVariance.ReplaceAllString(want, "*") {
+			t.Errorf("%s: hosted output differs from the local store\nhosted:\n%s\nlocal:\n%s", name, got, want)
+		}
+		if !strings.Contains(got, step.prints) {
+			t.Errorf("%s lacks %q:\n%s", name, step.prints, got)
+		}
+		c := held()
+		if step.holder == "" {
+			if c != nil {
+				t.Errorf("%s left the claim %+v", name, c)
+			}
+			continue
+		}
+		if c == nil || c.Owner != step.holder || c.Expires.Before(start.Add(step.ttl)) || c.Expires.After(end.Add(step.ttl)) {
+			t.Errorf("%s: the server's ticket holds %+v, want %s's for %s", name, c, step.holder, step.ttl)
+		}
+	}
+
+	// Refused, and the server's ticket is left as it was: another owner's live
+	// claim, and a ttl too short to be one, which is not read as the default.
+	ok(t, alice, dir, "claim", "leaf-c001", "--owner", "run-1")
+	before := treeDigest(t, filepath.Join(f.root, "tickets"))
+	for _, refused := range []struct {
+		args   []string
+		stderr string
+	}{
+		{[]string{"claim", "leaf-c001", "--owner", "run-2"}, "Error: claim conflict: "},
+		{[]string{"claim", "leaf-c001", "--owner", "run-2", "--json"}, "Error: claim conflict: "},
+		{[]string{"release", "leaf-c001", "--owner", "run-2"}, "Error: claim conflict: "},
+		{[]string{"claim", "leaf-c001", "--owner", "run-1", "--ttl", "0"}, "ttl 0s must be at least 1s"},
+	} {
+		r := tk(t, alice, dir, nil, refused.args...)
+		if r.code == 0 || r.stdout != "" || !strings.Contains(r.stderr, refused.stderr) {
+			t.Errorf("tk %s exited %d, want a refusal with %q: %s%s", strings.Join(refused.args, " "), r.code, refused.stderr, r.stdout, r.stderr)
+		}
+	}
+	if got := treeDigest(t, filepath.Join(f.root, "tickets")); got != before {
+		t.Errorf("a refused claim or release changed the store:\nbefore:\n%s\nafter:\n%s", before, got)
+	}
+}
+
 // statusPaths is `tk status --json`'s project rows by name, as Weft reads them.
 func statusPaths(t *testing.T, out string) map[string]projectStatus {
 	t.Helper()
@@ -735,6 +821,8 @@ func TestHostedCLIUnavailable(t *testing.T) {
 			{"create", "Written while down"},
 			{"land", "alpha-s001", "--commit", "0123456789abcdef0123456789abcdef01234567"},
 			{"verify", "alpha-s001"},
+			{"claim", "alpha-s001", "--owner", "run-1"},
+			{"release", "alpha-s001", "--owner", "run-1"},
 		} {
 			r := tk(t, home, main, nil, args...)
 			if r.code == 0 {

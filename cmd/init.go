@@ -45,9 +45,9 @@ through it, with the bearer token in server_token_file (default
 ~/.ticket/server-token, mode 0600). There init maps this checkout to a project
 the server registers, in the local config only; it creates nothing on the
 server and takes no --central-root. status, query, show, ls, frontier,
-criteria, verify, land, pass, fail, retest, create, edit, add-note, dep and
-attach run against the server; every other command is refused, and a local
-central_root is never read. Commands run by verify still run here, in this
+criteria, verify, land, pass, fail, retest, create, edit, add-note, dep, attach,
+claim and release run against the server; every other command is refused, and a
+local central_root is never read. Commands run by verify still run here, in this
 machine's checkout under its verify_allow and verify_timeout, and the result is
 recorded on the server. TK_STORE_ROOT keeps a run local and off the server.`,
 	RunE: runInit,
