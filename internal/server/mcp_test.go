@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -424,6 +427,126 @@ func TestHostedMCPSharedGraph(t *testing.T) {
 
 	// The service stops with the client's session open.
 	srv.stop()
+}
+
+// streamWatch is a bearerTransport that closes ended when the body of a GET,
+// the session's standing stream, ends.
+type streamWatch struct {
+	bearerTransport
+	opened, ended chan struct{}
+}
+
+func (s streamWatch) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.bearerTransport.RoundTrip(r)
+	if err == nil && r.Method == http.MethodGet && resp.StatusCode == http.StatusOK {
+		close(s.opened)
+		resp.Body = &watchedBody{ReadCloser: resp.Body, end: sync.OnceFunc(func() { close(s.ended) })}
+	}
+	return resp, err
+}
+
+type watchedBody struct {
+	io.ReadCloser
+	end func()
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.end()
+	}
+	return n, err
+}
+
+// waitCallOnStoreLock waits until an /mcp tool call of this process is waiting
+// for the store lock.
+func waitCallOnStoreLock() error {
+	buf := make([]byte, 1<<20)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		n := runtime.Stack(buf, true)
+		for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+			if strings.Contains(g, ".acquireStoreLock(") && strings.Contains(g, ".scopeCalls.") {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return errors.New("no tool call waited on the store lock within 5s")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A graceful stop ends a session's standing stream at once and lets its tool
+// call in flight finish: the caller reads the result of the write that landed,
+// and the stop does not run to shutdownTimeout.
+func TestHostedMCPStopFinishesCalls(t *testing.T) {
+	root, ms := fixture(t)
+	srv := start(t, root, ms)
+	watch := streamWatch{bearerTransport{ownerToken}, make(chan struct{}), make(chan struct{})}
+	// The default retries, not openMCP's none: a client that gives up on the
+	// stream when it ends fails the calls it has pending.
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "mcp-test-client", Version: "1"}, nil).Connect(context.Background(),
+		&mcp.StreamableClientTransport{Endpoint: srv.url + "/mcp?project=warp", HTTPClient: &http.Client{Transport: watch}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close() })
+	select {
+	case <-watch.opened:
+	default:
+		t.Fatal("the session holds no standing stream")
+	}
+
+	type answer struct {
+		text  string
+		isErr bool
+		err   error
+	}
+	answered := make(chan answer, 1)
+	stopped := make(chan struct{})
+	// The call waits on the store lock until the stop has ended the stream.
+	err = ticket.WithStoreLock(root, true, func() error {
+		go func() {
+			text, isErr, err := callMCP(session, "ticket_add_note", map[string]any{"id": "w-0006", "text": "written during the stop"})
+			answered <- answer{text, isErr, err}
+		}()
+		if err := waitCallOnStoreLock(); err != nil {
+			return err
+		}
+		go func() {
+			defer close(stopped)
+			srv.stop()
+		}()
+		select {
+		case <-watch.ended:
+			return nil
+		case <-time.After(5 * time.Second):
+			return errors.New("the stop did not end the standing stream within 5s")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// stop fails the test unless Serve returns nil within half of
+	// shutdownTimeout.
+	<-stopped
+	select {
+	case a := <-answered:
+		if a.err != nil || a.isErr || !strings.Contains(a.text, "written during the stop") {
+			t.Errorf("the call in flight at the stop answered %q, refused %t, error %v; want the ticket with its note", a.text, a.isErr, a.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the call in flight at the stop never answered")
+	}
+	got, err := ticket.NewMultiStore(filepath.Join(root, "tickets")).Get("warp/w-0006")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Notes) != 1 || got.Notes[0].Text != "written during the stop" {
+		t.Errorf("notes %+v after the stop, want the call's", got.Notes)
+	}
 }
 
 // mcpRequest posts one JSON-RPC message to /mcp as token on the session

@@ -42,12 +42,16 @@ func (a *api) mcpHandler() http.Handler {
 				return
 			}
 		}
-		// A client's open stream never ends on its own and would hold a
-		// graceful stop open; it ends with the event streams.
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		defer context.AfterFunc(a.streams, cancel)()
-		sessions.ServeHTTP(w, r.WithContext(ctx))
+		// A client's standing GET stream never ends on its own and would hold
+		// a graceful stop open; it ends with the event streams. A POST keeps
+		// its own context, so the stop waits for the call it carries.
+		if r.Method == http.MethodGet {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			defer context.AfterFunc(a.streams, cancel)()
+			r = r.WithContext(ctx)
+		}
+		sessions.ServeHTTP(w, r)
 	})
 }
 
