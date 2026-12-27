@@ -148,6 +148,8 @@ type api struct {
 	// maintenance reports the machine's sync and journal loops; nil reports
 	// none.
 	maintenance func() MaintenanceStatus
+	// mcpIdleTimeout is mcpSessionTimeout, but for a test's shorter one.
+	mcpIdleTimeout time.Duration
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -163,13 +165,14 @@ type api struct {
 func newAPI(live *ticket.Live, root string) (*api, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &api{
-		live:     live,
-		root:     root,
-		server:   ticketmcp.NewServer(live.Store(), "", root),
-		tools:    map[string]bool{},
-		ctx:      ctx,
-		cancel:   cancel,
-		sessions: map[string]*mcp.ClientSession{},
+		live:           live,
+		root:           root,
+		server:         ticketmcp.NewServer(live.Store(), "", root),
+		tools:          map[string]bool{},
+		mcpIdleTimeout: mcpSessionTimeout,
+		ctx:            ctx,
+		cancel:         cancel,
+		sessions:       map[string]*mcp.ClientSession{},
 	}
 	a.streams, a.stopStreams = context.WithCancel(context.Background())
 	st, ct := mcp.NewInMemoryTransports()

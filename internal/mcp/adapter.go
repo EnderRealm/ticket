@@ -19,8 +19,9 @@ import (
 type Recorder func(ns string, report ticket.VerifyReport, criterion int) error
 
 // Remote is an adapter's MCP session on a tk server's /mcp. The server holds
-// its sessions in memory, so one is lost when it restarts; Remote then opens
-// another at the same endpoint.
+// its sessions in memory and closes idle ones, so one is lost when the server
+// restarts or the session expires; Remote then opens another at the same
+// endpoint.
 type Remote struct {
 	client    *mcp.Client
 	transport *mcp.StreamableClientTransport

@@ -517,15 +517,21 @@ unreadable.
 
 The same tools over MCP's streamable HTTP transport, for an agent that speaks MCP rather than
 REST. A client opens a session with an `initialize` POST to `/mcp`; the session lives until
-the client deletes it (`DELETE /mcp` with its `Mcp-Session-Id`) or the server stops. Sessions
-are independent: one session's project, calls and disconnect change no other's.
+the client deletes it (`DELETE /mcp` with its `Mcp-Session-Id`), it expires or the server stops.
+Sessions are independent: one session's project, calls and disconnect change no other's.
+
+**Expiry.** A session idle for 24 hours is closed, so one whose client crashed or lost its
+network does not stay on the server. The time runs from the end of its last POST and not while
+one is being answered, so a long call is never cut off. A standing GET stream is not activity: a
+session that only holds one open expires, and the stream ends with it. After that the
+`Mcp-Session-Id` answers `404`; the client opens a new session with `initialize`.
 
 **Authentication.** Every request (initialize, each call, the GET stream, DELETE) carries the
 bearer token, as on `/api`, and one without a token naming a configured client is answered
 `401` before MCP sees it. A session answers only the caller that opened it: another configured
-caller presenting its `Mcp-Session-Id` is answered `403`, and an unknown or closed ID `404`
-(plain-text bodies from the MCP layer). Writes are attributed to the caller, whatever the client
-calls itself in `initialize`, and a [delegate](#delegates)'s `source` to `<caller>/<source>`.
+caller presenting its `Mcp-Session-Id` is answered `403`, and an unknown, closed or expired ID
+`404` (plain-text bodies from the MCP layer). Writes are attributed to the caller, whatever the
+client calls itself in `initialize`, and a [delegate](#delegates)'s `source` to `<caller>/<source>`.
 `repo`, and a `source` `/api` would refuse, are refused as a tool error with the same message.
 
 **Project.** A client supplies its project as the `project` query parameter of the URL it opens
@@ -579,8 +585,8 @@ Jobs belong to the adapter's stdio session: `ticket_verify_cancel` stops one, an
 stops them all. `ticket_store_info`'s `verify_policy` is this machine's. The adapter holds no
 store and runs no sync or journal watch.
 
-A server restart loses the adapter's session and not the adapter. The next call opens a new
-session for the same project and is sent on it, once, because the server ran nothing for it. A
-call the server may have run is never sent again: it fails, and is recovered as a lost reply
-(above). A call made while the server is down fails and is not queued. The tools offered stay
-those listed when `tk serve` started.
+A server restart, or the session's expiry after 24 idle hours, loses the adapter's session and
+not the adapter. The next call opens a new session for the same project and is sent on it, once,
+because the server ran nothing for it. A call the server may have run is never sent again: it
+fails, and is recovered as a lost reply (above). A call made while the server is down fails and
+is not queued. The tools offered stay those listed when `tk serve` started.

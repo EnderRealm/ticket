@@ -549,6 +549,86 @@ func TestHostedMCPStopFinishesCalls(t *testing.T) {
 	}
 }
 
+// A session that has sent nothing for the timeout is closed, its standing
+// stream with it, and its ID answers 404. One whose calls come more often than
+// the timeout stays open for longer than it, as does one waiting on a single
+// call that takes longer.
+func TestHostedMCPIdleSessionExpires(t *testing.T) {
+	// The active session's calls come at a thirtieth of the timeout, so a
+	// slow machine does not let it go idle.
+	const timeout = 3 * time.Second
+	root, ms := fixture(t)
+	srv := start(t, root, ms, func(a *api) error {
+		a.mcpIdleTimeout = timeout
+		return nil
+	})
+	active, waiting := mustOpen(t, srv.url, ownerToken, "warp"), mustOpen(t, srv.url, ownerToken, "warp")
+	watch := streamWatch{bearerTransport{ownerToken}, make(chan struct{}), make(chan struct{})}
+	idle, err := mcp.NewClient(&mcp.Implementation{Name: "mcp-test-client", Version: "1"}, nil).Connect(context.Background(),
+		&mcp.StreamableClientTransport{Endpoint: srv.url + "/mcp", HTTPClient: &http.Client{Transport: watch}, MaxRetries: -1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { idle.Close() })
+	id := idle.ID()
+	select {
+	case <-watch.opened:
+	default:
+		t.Fatal("the idle session holds no standing stream")
+	}
+
+	answered := make(chan error, 1)
+	err = ticket.WithStoreLock(root, true, func() error {
+		go func() {
+			text, isErr, err := callMCP(waiting, "ticket_add_note", map[string]any{"id": "w-0006", "text": "written after the timeout"})
+			if err == nil && isErr {
+				err = errors.New(text)
+			}
+			answered <- err
+		}()
+		if err := waitCallOnStoreLock(); err != nil {
+			return err
+		}
+		for begun := time.Now(); time.Since(begun) < timeout*3/2; time.Sleep(timeout / 30) {
+			if err := active.Ping(context.Background(), nil); err != nil {
+				return fmt.Errorf("the active session after %s: %w", time.Since(begun), err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-answered; err != nil {
+		t.Errorf("a call in flight for longer than the timeout: %v", err)
+	}
+	for name, s := range map[string]*mcp.ClientSession{"active": active, "waiting": waiting} {
+		if _, _, err := callMCP(s, "ticket_show", map[string]any{"id": "w-0006"}); err != nil {
+			t.Errorf("the %s session was closed: %v", name, err)
+		}
+	}
+
+	// A GET does not count as activity, so asking with one leaves the session
+	// idle; it is refused while the session's own stream is open.
+	for deadline := time.Now().Add(3 * timeout); ; time.Sleep(timeout / 30) {
+		if status, _ := mcpSend(t, http.MethodGet, srv.url, "Bearer "+ownerToken, id, ""); status == http.StatusNotFound {
+			break
+		}
+		if time.Now().After(deadline) {
+			status, body := mcpRequest(t, srv.url, ownerToken, id, `{"jsonrpc":"2.0","id":2,"method":"ping"}`)
+			t.Fatalf("a session idle for over %s answers %d %s, want 404 after %s", 3*timeout, status, body, timeout)
+		}
+	}
+	if status, body := mcpRequest(t, srv.url, ownerToken, id, `{"jsonrpc":"2.0","id":2,"method":"ping"}`); status != http.StatusNotFound {
+		t.Errorf("a call on the expired session: %d %s, want 404", status, body)
+	}
+	select {
+	case <-watch.ended:
+	case <-time.After(5 * time.Second):
+		t.Error("the expired session's standing stream is still open")
+	}
+}
+
 // mcpRequest posts one JSON-RPC message to /mcp as token on the session
 // sessionID.
 func mcpRequest(t *testing.T, url, token, sessionID, body string) (int, []byte) {

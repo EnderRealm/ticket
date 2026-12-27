@@ -21,6 +21,13 @@ import (
 // to; a request without one opens a session.
 const mcpSessionHeader = "Mcp-Session-Id"
 
+// mcpSessionTimeout is how long a session may go without a request before it
+// is closed, so one whose client crashed or lost its network does not stay in
+// memory while the service runs. A day keeps a client left idle overnight
+// connected. Only a POST counts as activity, for as long as it is being
+// answered: a standing GET stream does not keep a session open.
+const mcpSessionTimeout = 24 * time.Hour
+
 // idArgs are the tool arguments that name a ticket by ID.
 var idArgs = []string{"id", "dep_id", "target_id"}
 
@@ -29,12 +36,13 @@ var idArgs = []string{"id", "dep_id", "target_id"}
 // session's project is the `project` query parameter of the request that
 // opens it, fixed for its lifetime; without one the session has no default
 // project, whatever directory the server runs in. A session answers only the
-// caller that opened it, and the tools that run commands are not offered.
+// caller that opened it, and the tools that run commands are not offered. One
+// idle for mcpSessionTimeout is closed.
 func (a *api) mcpHandler() http.Handler {
 	// Results go out as application/json, not as an event stream: the SDK's
 	// client gives up on an event stream line over 1 MiB, and a result is one
 	// line.
-	opts := &mcp.StreamableHTTPOptions{JSONResponse: true}
+	opts := &mcp.StreamableHTTPOptions{JSONResponse: true, SessionTimeout: a.mcpIdleTimeout}
 	sessions := auth.RequireBearerToken(sessionOwner, nil)(mcp.NewStreamableHTTPHandler(a.mcpSession, opts))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(mcpSessionHeader) == "" {
