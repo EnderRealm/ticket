@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `deploy/launchd` holds the launchd job that runs `tk server` and a watchdog job that starts the server when its job is loaded and has no process, which macOS can otherwise leave so without limit. A job booted out on purpose stays down, and each recovery is logged to `watchdog.log` in the service HOME with the launchd state found. `deploy/launchd/tk-server-job.sh install` and `uninstall` manage both; `docs/rollout-hosted-tk.md` has the steps.
+
 ## [8.16.0] - 2026-12-27
 
 ### Added

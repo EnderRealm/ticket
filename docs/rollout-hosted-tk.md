@@ -155,7 +155,7 @@ kill "$(cat "$EVIDENCE/stage.pid")" &&
   rm -rf "${STAGE:?}" "${EVIDENCE:?}/trial"
 ```
 
-Prepare the launchd job for stage 3, with the same command and without `TK_STORE_ROOT`: `HOME` set to the service HOME, `WorkingDirectory` the service HOME, `PATH` including `git`, `RunAtLoad` and `KeepAlive`. Leave it unloaded until stage 3, and leave `--loom-bin` and `--shuttle-url` off until the switch has settled. *Not rehearsed: the rehearsal ran the command directly and changed no launchd job.*
+Stage 3 runs the same command without `TK_STORE_ROOT`, from the launchd jobs in [`deploy/launchd`](../deploy/launchd). Do not install them yet: installing also starts them. Their server job leaves out `--loom-bin` and `--shuttle-url`; add those to its template, and install again, only once the switch has settled.
 
 **Go back:** stop the staged service. The real store was only read.
 
@@ -215,14 +215,20 @@ The bundle's HEAD is the last revision both arrangements agree on.
 
 ### 4. Start the service on the store
 
-Load the launchd job from stage 2. The command it runs, as rehearsed:
+With `SVC` and `LISTEN` exported, from a checkout of this repository:
 
 ```bash
-(cd "${SVC:?}" && HOME="$SVC" exec tk server --listen "$LISTEN" --clients "$SVC/.ticket/server-clients.yaml") > "${EVIDENCE:?}/server.log" 2>&1 &
-echo $! > "${EVIDENCE:?}/server.pid"
+deploy/launchd/tk-server-job.sh install
 ```
 
-Where this runbook later stops the service with `kill`, unload the launchd job instead: `KeepAlive` would start it again. *Not rehearsed.*
+It writes two jobs to `~/Library/LaunchAgents`, starts them, and returns once `/healthz` answers:
+
+- `com.enderrealm.tk-server` runs the server and logs to `$SVC/server.log`.
+- `com.enderrealm.tk-server-watchdog` starts the server when its job is loaded and has had no process for 15 seconds. launchd is asked to keep the server alive, but macOS can defer that without limit (`pended nondemand spawn` in `launchctl print`). Each recovery is a line in `$SVC/watchdog.log`, with the time and the state launchd was in. The watchdog never loads a job.
+
+It can be run again. A server loaded from the same definition is not restarted; if the definition differs, it says so, replaces the job and restarts the server.
+
+*The rehearsal of 2026-12-25 ran the server's command directly. The jobs were rehearsed on 2026-12-28; see [The launchd jobs](#the-launchd-jobs).*
 
 After about 15 seconds:
 
@@ -233,7 +239,7 @@ git -C "${STORE:?}" rev-parse HEAD | cmp - "${EVIDENCE:?}/head"
 git -C "${STORE:?}" status --porcelain -- tickets
 ```
 
-Go on only if `complete` and `maintenance.owner` are `true`, `holder_pid` is the service's pid and the one in the lock file, `cycles` rises, `sync.last_error` is absent, HEAD has not moved and no ticket is modified. `journal_errors` may list only projects with no checkout on Studio. Otherwise stop the service; see [The service is wrong before any client is switched](#the-service-is-wrong-before-any-client-is-switched).
+Go on only if `complete` and `maintenance.owner` are `true`, `holder_pid` is the service's pid and the one in the lock file, `cycles` rises, `sync.last_error` is absent, HEAD has not moved and no ticket is modified. `journal_errors` may list only projects with no checkout on Studio. Otherwise see [The service is wrong before any client is switched](#the-service-is-wrong-before-any-client-is-switched).
 
 ### The stop point
 
@@ -304,6 +310,31 @@ Check again the next day. A laptop that was asleep, or a cloud session resumed f
 
 Never start an old writer against a copy that has diverged. It commits what it finds, rebases it onto the remote and pushes, so its older version of a ticket competes with edits the service has already acknowledged, and its journal lands commits a second time. The store the service was using is the only current one.
 
+### Stop and start the service
+
+Stop it by unloading its job, and wait until the job is gone. Do not use `kill`: launchd or the watchdog would start the server again.
+
+```bash
+launchctl bootout "gui/$(id -u)/com.enderrealm.tk-server"
+while launchctl print "gui/$(id -u)/com.enderrealm.tk-server" >/dev/null 2>&1; do sleep 1; done
+```
+
+The watchdog leaves an unloaded job alone, so the server stays down until it is loaded again. The next login loads it, because its file is still in `~/Library/LaunchAgents`; to keep it down longer, uninstall it.
+
+Start it again:
+
+```bash
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.enderrealm.tk-server.plist"
+```
+
+If launchd defers the start, the watchdog makes it after about 20 seconds. If `bootstrap` fails with `Input/output error`, repeat it, or run the install command from [step 4](#4-start-the-service-on-the-store), which retries it.
+
+Remove both jobs, the watchdog first. This also waits for the server to exit, and leaves the rest of the service HOME, logs included:
+
+```bash
+deploy/launchd/tk-server-job.sh uninstall
+```
+
 ### An edit conflicts
 
 `tk sync` reports `sync blocked` in a clone whose edit cannot be rebased. In that clone's top directory:
@@ -362,10 +393,10 @@ Never start an old writer against a copy that has diverged. It commits what it f
 
 ### The service is wrong before any client is switched
 
-Stop the service, then settle the marker it may have left and check that nothing moved:
+Remove the service's jobs, which stops it, then settle the marker it may have left and check that nothing moved:
 
 ```bash
-PID=$(cat "$EVIDENCE/server.pid") && { kill "$PID"; while kill -0 "$PID" 2>/dev/null; do sleep 1; done; } &&
+deploy/launchd/tk-server-job.sh uninstall &&
   tk sync &&
   scripts/hosted-cutover-check.sh "${STORE:?}"
 ```
@@ -379,10 +410,10 @@ The rehearsal produced the unreachable client, the stopped service, the frozen `
 | Failed check | What to do |
 |---|---|
 | A client cannot reach the service | Its writes fail and nothing is queued. Fix the route, token or service. Do not remove `server` |
-| The service is down | Every client fails, naming the server. Start the service again; adapters and `/mcp` sessions may need reopening (`ticket/reopen-hosted-tk-4085`) |
+| The service is down | Every client fails, naming the server. The watchdog starts it again within a minute; `$SVC/watchdog.log` has what it found. If it stays down, `$SVC/server.log` has why. If its job is not loaded, [start it](#stop-and-start-the-service). Adapters and `/mcp` sessions may need reopening (`ticket/reopen-hosted-tk-4085`) |
 | `complete: false` | Reads miss tickets. `diagnostics` names the files; repair them in the store, and make no edits to those tickets meanwhile |
 | `maintenance.owner: false` | Another process holds the lock: `holder_pid` names it. End its session or job; the service takes over by itself |
-| `last_attempt` stops advancing | Look for a `server` line in the service HOME's config; remove it and restart the service |
+| `last_attempt` stops advancing | Look for a `server` line in the service HOME's config; remove it, then [stop and start the service](#stop-and-start-the-service) |
 | `sync.last_error` is set | Clients keep working on the store; its copy on the remote is behind. Fix the remote or credentials. For a conflict, another writer pushed: find it first |
 | An old process is found | End it. Then compare its clone with the store before anything is synced from it, and enter missing edits through tk |
 | A commit landed twice, or not at all | Not at all: check first that its message has `Closes: [<id>]`, brackets included. Otherwise stop, and look for a second journal owner. Use `tk land <id> --commit <sha>` for one that did not land |
@@ -394,10 +425,10 @@ The operator decides this, and it starts from the service's own store, never fro
 
 First stop every client: end the agent sessions on every machine, and stop shuttle's daemon, watchdog and updater. Close `loom ui`. NextBoard only reads and can stay up. Leave warp's `TICKET_ACCESS` at `hosted`: a cloud session started with `git` clones the store and pushes to it, and no gate here can see it.
 
-Then on Studio, stop the service and wait for it to exit. If launchd runs it, unload its job in place of the first line, since `KeepAlive` would start it again after `kill`, and run the second only when the process list has no `tk server`. *Unloading was not rehearsed.*
+Then on Studio, remove the service's jobs, which waits for it to exit. Unloading the job is not enough here: the next login would load it, and start the service beside the old watcher. *The rehearsal of 2026-12-25 stopped a server that launchd did not run.*
 
 ```bash
-PID=$(cat "$EVIDENCE/server.pid") && { kill "$PID"; while kill -0 "$PID" 2>/dev/null; do sleep 1; done; } &&
+deploy/launchd/tk-server-job.sh uninstall &&
   (cd "${SVC:?}" && HOME="$SVC" tk sync)
 ```
 
@@ -421,7 +452,7 @@ git -C "${STORE:?}" pull -q --ff-only &&
 
 Start a watcher there (`tk watch start`) only if the machine ran one before.
 
-When a machine's `server` line is gone and its gate is clear, start its own jobs and sessions again: shuttle's jobs, new agent sessions, and NextBoard, which has to be restarted because it reads the config only when it starts. On Studio that is after `tk watch start`. *Neither restart was rehearsed on the real jobs.* Leave the service's launchd job unloaded.
+When a machine's `server` line is gone and its gate is clear, start its own jobs and sessions again: shuttle's jobs, new agent sessions, and NextBoard, which has to be restarted because it reads the config only when it starts. On Studio that is after `tk watch start`. *Neither restart was rehearsed on the real jobs.* Do not install the service's launchd jobs again.
 
 Last, when every switched machine has passed its gate, set warp's `TICKET_ACCESS` back to `git`.
 
@@ -469,7 +500,32 @@ The command blocks above were also run from this file, on a copy of the store, w
 | Reverse transfer, second machine, an 8.15.0 tk having written its clone after the switch | 1 blocker; `server` stayed in its config. With the edit entered on Studio and the clone replaced, the same block passed the gate and removed `server`; the clone was at Studio's revision with the service's note, and its next edit reached Studio once |
 | MCP sessions after a restart | 3 of 5 clients had to open a new one |
 
-Not rehearsed: a release install, launchd jobs, the Caddy route, the real remote (only read, under another HOME, which its SSH access did not depend on), stopping Shuttle's jobs, a second physical machine, a real cloud session. `--loom-bin` and `--shuttle-url` were not used. The store copy held no live claim; the test covers one.
+Not rehearsed: a release install, launchd jobs (rehearsed [later](#the-launchd-jobs)), the Caddy route, the real remote (only read, under another HOME, which its SSH access did not depend on), stopping Shuttle's jobs, a second physical machine, a real cloud session. `--loom-bin` and `--shuttle-url` were not used. The store copy held no live claim; the test covers one.
+
+### The launchd jobs
+
+2026-12-28, on Studio (macOS 27.2.1), by `TestServerLaunchdJobs`, with a label, HOME, store and port of its own. It is skipped unless asked for, since it loads real jobs:
+
+```bash
+TK_LAUNCHD_TEST=1 go test ./cmd/ -run TestServerLaunchdJobs -v
+```
+
+launchd was deferring starts at the time, so these are recoveries from the real fault as well as from a job made to need one.
+
+| Observation | Result |
+|---|---|
+| Server killed, job as installed | launchd left it at `pended nondemand spawn = inefficient`; the watchdog had it answering after 16 s |
+| Server's job loaded without `KeepAlive` and `RunAtLoad`, then killed | answering after 20 s, both times |
+| After each | one server process, and it owned maintenance |
+| Watchdog killed | launchd started it again |
+| Server's job booted out | nothing started it in 45 s, with the watchdog running |
+| Bootstrapped again | left at `pended nondemand spawn = speculative`; answering after 17 s |
+| Install over the same definition, then over a different one | not restarted; replaced and restarted |
+| Uninstall, twice | both jobs, their files and the server gone |
+
+The watchdog's own job avoids the deferral. In trials with throwaway jobs, launchd deferred `RunAtLoad`, `KeepAlive` set to `true` and `StartInterval`, for as long as was watched (up to 150 seconds), and started jobs that had `KeepAlive` with `PathState`, or `StartCalendarInterval`. The watchdog has both. Nothing watches the watchdog beyond that: if macOS came to defer those too, a stopped watchdog would stay stopped, and `launchctl print` on its label would show no `pid`.
+
+Not rehearsed: a logout or restart of the Mac, and these jobs under the live label.
 
 ### Client checks
 
@@ -538,4 +594,10 @@ Landing this change adds a document, two scripts and tests; none is run by an in
 
 ## Live switch
 
-Studio switched to the hosted service on 2026-12-28.
+Studio switched to the hosted service on 2026-12-28. Its server job was written by hand that day, before `deploy/launchd` existed, and had no watchdog. One command, from a checkout of this repository, adopts it:
+
+```bash
+deploy/launchd/tk-server-job.sh install
+```
+
+The hand-written definition and the one rendered with the default names were compared on 2026-12-28 and say the same, so this adds the watchdog and does not restart the server.

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: tk-server-job.sh fills in the @NAMES@.
+
+     launchd can defer the starts that RunAtLoad, KeepAlive = true and
+     StartInterval ask for (`pended nondemand spawn`). On macOS 27.2, while it
+     deferred those, it still made the ones PathState and StartCalendarInterval
+     ask for. So the watchdog is kept alive while its script exists, and, since
+     launchd.plist(5) calls path monitoring lossy, is also started every minute
+     if it is not running. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>@LABEL@-watchdog</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@SVC@/tk-server-watchdog.sh</string>
+    <string>@LABEL@</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>PathState</key>
+    <dict>
+      <key>@SVC@/tk-server-watchdog.sh</key><true/>
+    </dict>
+  </dict>
+  <key>StartCalendarInterval</key><dict/>
+  <key>StandardOutPath</key><string>@SVC@/watchdog.log</string>
+  <key>StandardErrorPath</key><string>@SVC@/watchdog.log</string>
+</dict>
+</plist>
