@@ -994,8 +994,9 @@ Pick the new version from the `[Unreleased]` changelog entries against the lates
    git push origin v7.6.0
    ```
 
-4. The `v*` tag push triggers GitHub Actions (`release --clean`); plain `master` pushes run CI only:
-   - **GoReleaser** builds darwin/linux binaries (amd64 + arm64) and publishes a GitHub release with archives + checksums
+4. The `v*` tag push triggers the release workflow in GitHub Actions; plain `master` pushes run CI only:
+   - **Tests** run first (`go vet ./...`, then `go test ./...`); a failure in either publishes nothing
+   - **GoReleaser** (`release --clean`), pinned to an exact version, builds darwin/linux binaries (amd64 + arm64) and publishes a GitHub release with archives + checksums
    - **Homebrew** tap updated in `EnderRealm/homebrew-tools`
 
 Required repository secrets: `GITHUB_TOKEN`, `TAP_GITHUB_TOKEN`.

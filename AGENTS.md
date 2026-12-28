@@ -103,7 +103,7 @@ git push origin vX.Y.Z
 
 ### What the tag push triggers
 
-The `v*` tag push fires `.github/workflows/` → GoReleaser (`release --clean`), which:
+The `v*` tag push fires `.github/workflows/release.yml`, which runs `go vet ./...` and `go test ./...` first; a failure in either publishes nothing. It then runs GoReleaser (`release --clean`), pinned to an exact version, which:
 - builds `tk` for darwin/linux × amd64/arm64,
 - publishes a GitHub release with archives + checksums (release notes use GitHub-native changelog),
 - updates the Homebrew formula `ticket` in the `EnderRealm/homebrew-tools` tap.
