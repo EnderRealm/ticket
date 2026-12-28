@@ -535,3 +535,7 @@ Counts come from one more run each way, with builds of the same two versions tha
 ### Production was not touched
 
 Landing this change adds a document, two scripts and tests; none is run by an installed tk, a job or a client, and no config is changed. A fingerprint taken before (23:28 UTC) and after (00:13 UTC) the rehearsal was the same for: `~/.ticket/config.yaml`, the store's shared config, the installed tk, loom and shuttle binaries, the watcher's pid and start time, the LaunchAgents and the running loom, shuttle, NextBoard and weft jobs, and the absence of a server token and a maintenance lock. The store's HEAD moved, because the live watcher commits to it.
+
+## Live switch
+
+Studio switched to the hosted service on 2026-12-28.
