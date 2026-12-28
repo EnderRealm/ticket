@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [8.16.0] - 2026-12-27
 
 ### Added
 - Review Loom knowledge in Weaver, compare conflicts, follow sources and file ticket proposals with duplicate checks and archive recovery.
