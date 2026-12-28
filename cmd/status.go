@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/EnderRealm/ticket/v8/internal/project"
+	"github.com/EnderRealm/ticket/v8/internal/server"
 	"github.com/EnderRealm/ticket/v8/pkg/ticket"
 	"github.com/spf13/cobra"
 )
@@ -79,8 +80,8 @@ func runStatus(cmd *cobra.Command, args []string) error {
 		}
 		fmt.Printf("repo status:   %s\n", info.RepoStatus)
 		fmt.Printf("last sync:     %s\n", info.LastSync)
-		fmt.Printf("sync status:   %s\n", info.SyncStatus)
 	}
+	fmt.Printf("sync status:   %s\n", info.SyncStatus)
 
 	if len(info.Projects) > 0 {
 		fmt.Println()
@@ -168,7 +169,7 @@ func localStatus() (statusInfo, error) {
 // hostedStatus is the status of a machine in hosted mode: its projects are the
 // ones the server registers and the ones this machine maps a checkout for, with
 // the server's ticket counts and this machine's paths — the paths a harness
-// starts runs in.
+// starts runs in. Its sync status is the server's.
 func hostedStatus() (statusInfo, error) {
 	cfg, err := project.Load()
 	if err != nil {
@@ -184,6 +185,12 @@ func hostedStatus() (statusInfo, error) {
 	}
 	rows, err := hosted.graph()
 	if err != nil {
+		return statusInfo{}, err
+	}
+	var status struct {
+		Maintenance *server.MaintenanceStatus `json:"maintenance"`
+	}
+	if err := hosted.get("/api/status", &status); err != nil {
 		return statusInfo{}, err
 	}
 	counts := map[string]int{}
@@ -206,7 +213,7 @@ func hostedStatus() (statusInfo, error) {
 	}
 	sort.Strings(names)
 
-	info := statusInfo{Version: version(), ConfigPath: cfgPath, Server: hosted.server}
+	info := statusInfo{Version: version(), ConfigPath: cfgPath, Server: hosted.server, SyncStatus: hostedSyncStatus(status.Maintenance)}
 	for _, name := range names {
 		// The server's answer decides the store column: Load reads a path-only
 		// entry on a hosted machine as central, which a project the server
@@ -274,7 +281,20 @@ func lastSyncTime(gitDir string) string {
 }
 
 func syncStatus(storeRoot string) string {
-	blocked := readSyncBlocked(storeRoot)
+	return syncStatusText(readSyncBlocked(storeRoot))
+}
+
+// hostedSyncStatus is the sync status a server's maintenance reports. A server
+// that runs no sync loop, or whose loop has attempted no sync, reports no error
+// either, which is not a clean sync.
+func hostedSyncStatus(m *server.MaintenanceStatus) string {
+	if m == nil || (m.Sync.LastAttempt == nil && m.Sync.LastError == "") {
+		return "unknown: the server reports no sync state"
+	}
+	return syncStatusText(m.Sync.LastError)
+}
+
+func syncStatusText(blocked string) string {
 	if blocked != "" {
 		return "blocked: " + blocked
 	}

@@ -62,6 +62,9 @@ type hostedFixture struct {
 	// The running tk server: the clients it admits, and what stops it.
 	clients *server.Clients
 	stop    func()
+	// What the next start reports as the machine's sync and journal loops; nil
+	// is a server that runs none.
+	maintenance func() (func() server.MaintenanceStatus, error)
 }
 
 // tkRun is one CLI process's outcome.
@@ -139,7 +142,7 @@ func (f *hostedFixture) start(addr string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	live := ticket.NewLive(ticket.NewMultiStore(filepath.Join(f.root, "tickets")))
-	go func() { done <- server.Serve(ctx, live, f.root, f.clients, ln, nil, "test") }()
+	go func() { done <- server.Serve(ctx, live, f.root, f.clients, ln, f.maintenance, "test") }()
 	f.stop = func() {
 		cancel()
 		<-done
@@ -537,6 +540,92 @@ func TestHostedCLIClaims(t *testing.T) {
 	}
 	if got := treeDigest(t, filepath.Join(f.root, "tickets")); got != before {
 		t.Errorf("a refused claim or release changed the store:\nbefore:\n%s\nafter:\n%s", before, got)
+	}
+}
+
+// syncing puts the store under git with a bare remote, and restarts the tk
+// server reporting the maintenance returned, whose cycles the test ticks.
+func (f *hostedFixture) syncing() (m *maintenance, bare string) {
+	f.t.Helper()
+	bare = f.t.TempDir()
+	runGit(f.t, bare, "init", "-q", "--bare")
+	runGit(f.t, f.root, "init", "-q")
+	runGit(f.t, f.root, "config", "user.email", "test@test.com")
+	runGit(f.t, f.root, "config", "user.name", "test")
+	runGit(f.t, f.root, "add", "-A")
+	runGit(f.t, f.root, "commit", "-q", "-m", "seed")
+	runGit(f.t, f.root, "remote", "add", "origin", bare)
+	runGit(f.t, f.root, "push", "-q", "-u", "origin", "HEAD")
+	m, err := newMaintenance()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(m.release)
+	f.maintenance = func() (func() server.MaintenanceStatus, error) { return m.Status, nil }
+	f.restart()
+	return m, bare
+}
+
+// hostedSyncStatus is the sync status a client of the fixture's server prints:
+// sync_status under --json, which the line below server: in the text repeats.
+func (f *hostedFixture) hostedSyncStatus() string {
+	f.t.Helper()
+	home, dir := f.client("alice-token", nil, project.Config{}), f.t.TempDir()
+	out := ok(f.t, home, dir, "--json", "status")
+	var s statusInfo
+	if err := json.Unmarshal([]byte(out), &s); err != nil {
+		f.t.Fatalf("--json status: %v\n%s", err, out)
+	}
+	lines := fmt.Sprintf("\nserver:        %s\nsync status:   %s\n", f.url, s.SyncStatus)
+	if text := ok(f.t, home, dir, "status"); !strings.Contains(text, lines) {
+		f.t.Errorf("tk status lacks %q:\n%s", lines, text)
+	}
+	return s.SyncStatus
+}
+
+func TestHostedStatusSyncOK(t *testing.T) {
+	f := newHostedFixture(t)
+	m, _ := f.syncing()
+	m.tick(context.Background())
+	if st := m.Status().Sync; st.LastError != "" || st.LastSuccess == nil {
+		t.Fatalf("the server's sync = %+v, want a clean cycle", st)
+	}
+	if got := f.hostedSyncStatus(); got != "ok" {
+		t.Errorf("sync_status after a clean cycle = %q, want ok", got)
+	}
+}
+
+func TestHostedStatusSyncBlocked(t *testing.T) {
+	f := newHostedFixture(t)
+	m, bare := f.syncing()
+	// A clean cycle first: the last success the server keeps through the
+	// failure must not read as a clean sync.
+	m.tick(context.Background())
+	if err := os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte("#!/bin/sh\necho remote is refusing pushes >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-s001", Title: "Not pushed"})
+	m.tick(context.Background())
+	st := m.Status().Sync
+	if st.LastSuccess == nil || !strings.Contains(st.LastError, "remote is refusing pushes") {
+		t.Fatalf("the server's sync = %+v, want a rejected push after a clean cycle", st)
+	}
+	if got := f.hostedSyncStatus(); got != "blocked: "+st.LastError {
+		t.Errorf("sync_status after a rejected push = %q, want %q", got, "blocked: "+st.LastError)
+	}
+}
+
+// A server that runs no sync loop, and one whose loop has run no cycle yet,
+// report no error, which is not a clean sync.
+func TestHostedStatusSyncUnreported(t *testing.T) {
+	f := newHostedFixture(t)
+	const want = "unknown: the server reports no sync state"
+	if got := f.hostedSyncStatus(); got != want {
+		t.Errorf("sync_status from a server with no maintenance = %q, want %q", got, want)
+	}
+	f.syncing()
+	if got := f.hostedSyncStatus(); got != want {
+		t.Errorf("sync_status before the first cycle = %q, want %q", got, want)
 	}
 }
 
