@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- `tk verify` and `ticket_verify` run a command once per verification when several acceptance criteria name it, and each of those criteria reports that run's status, exit code and output. Before, the command ran again for every criterion, so five criteria naming a 7-minute suite took 35 minutes. Commands count as the same when they parse to the same argv, and the next verification runs them again.
+
 ## [8.17.0] - 2026-12-28
 
 ### Added

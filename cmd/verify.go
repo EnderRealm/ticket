@@ -50,6 +50,9 @@ verify_timeout (default 120s). Output is capped to its last 4KB; a failed
 criterion's whole output is kept in a private file under $TMPDIR that outlives
 tk, named beneath the failure and as output_file in --json.
 
+Criteria whose commands parse to the same argv share one run: the command runs
+once per verification and each of them reports its result.
+
 --launcher execs each command through an argv prefix, one word per use, so a
 harness can run it as another user while tk reads the store and verify_allow
 as itself:

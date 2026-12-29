@@ -157,6 +157,47 @@ func TestVerifyJSON(t *testing.T) {
 	}
 }
 
+// Criteria naming one command share its run, and the next tk verify runs it
+// again.
+func TestVerifyRunsSharedCommandOnce(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "runs.log")
+	command := "  verify: /bin/sh -c 'echo ran >> " + log + "; echo boom; exit 3'\n"
+	verifyStore(t, "vf-shared", "Description.\n\n## Acceptance Criteria\n\n- First.\n"+command+"- Second.\n"+command)
+
+	jsonOutput = true
+	defer func() { jsonOutput = false }()
+
+	for want := 1; want <= 2; want++ {
+		out, err := captureVerify(t, "vf-shared")
+		if err == nil {
+			t.Error("verify with a failing criterion should return an error")
+		}
+		runs, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(runs), "ran\n"); n != want {
+			t.Errorf("after verification %d the command had run %d times, want %d", want, n, want)
+		}
+		var report ticket.VerifyReport
+		if err := json.Unmarshal([]byte(out), &report); err != nil {
+			t.Fatalf("json parse: %v\noutput: %s", err, out)
+		}
+		if len(report.Results) != 2 {
+			t.Fatalf("got %d results, want 2", len(report.Results))
+		}
+		for i, name := range []string{"First.", "Second."} {
+			r := report.Results[i]
+			if r.Criterion != name || r.Status != string(ticket.VerifyFail) || r.ExitCode != 3 || r.Output != "boom" {
+				t.Errorf("result %d = %+v, want %s failed with the shared output", i, r, name)
+			}
+			if got, err := os.ReadFile(r.OutputFile); err != nil || string(got) != "boom\n" {
+				t.Errorf("result %d output_file %q = %q (%v), want the whole output", i, r.OutputFile, got, err)
+			}
+		}
+	}
+}
+
 // noisyFailureBody fails a criterion after printing 2000 numbered lines, far
 // past the 4KB the report keeps, then passes one.
 const noisyFailureBody = "Description.\n\n## Acceptance Criteria\n\n" +

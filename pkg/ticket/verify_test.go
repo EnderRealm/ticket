@@ -327,6 +327,152 @@ func TestRunVerify(t *testing.T) {
 	}
 }
 
+// countingCommand is a verify command that appends a line to runs.log in the
+// verify directory each time it runs, then does what then says.
+func countingCommand(then string) string {
+	return "/bin/sh -c 'echo ran >> runs.log; " + then + "'"
+}
+
+// commandRuns is how many times a countingCommand ran in dir.
+func commandRuns(t *testing.T, dir string) int {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "runs.log"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), "\n")
+}
+
+func TestRunVerifySharedCommandRunsOnce(t *testing.T) {
+	dir := t.TempDir()
+	command := countingCommand("echo shared")
+	criteria := []Criterion{
+		{Text: "first", Command: command},
+		{Text: "second", Command: command},
+		// Quoted differently, the same argv.
+		{Text: "third", Command: strings.Replace(command, "/bin/sh -c", `"/bin/sh"   '-c'`, 1)},
+	}
+	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, nil)
+	if err != nil {
+		t.Fatalf("RunVerify: %v", err)
+	}
+	if n := commandRuns(t, dir); n != 1 {
+		t.Errorf("shared command ran %d times, want 1", n)
+	}
+	for i, c := range criteria {
+		r := results[i]
+		if r.Criterion != c {
+			t.Errorf("result %d criterion = %+v, want its own %+v", i, r.Criterion, c)
+		}
+		if r.Status != VerifyPass || r.ExitCode != 0 || r.Output != "shared" {
+			t.Errorf("result %d = %q (exit %d) %q, want the shared pass", i, r.Status, r.ExitCode, r.Output)
+		}
+	}
+}
+
+// Token boundaries are part of what makes two commands the same, and distinct
+// commands run in criterion order with a repeat between them not run again.
+func TestRunVerifyDistinctCommandsEachRunInOrder(t *testing.T) {
+	dir := t.TempDir()
+	script := `/bin/sh -c 'echo "$#:$1" >> runs.log; echo "$#:$1"' sh `
+	criteria := []Criterion{
+		{Text: "two arguments", Command: script + `a "b c"`},
+		{Text: "three arguments", Command: script + `a b c`},
+		{Text: "no command"},
+		{Text: "two again", Command: script + `a "b c"`},
+		{Text: "one argument", Command: script + `"a b c"`},
+	}
+	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, nil)
+	if err != nil {
+		t.Fatalf("RunVerify: %v", err)
+	}
+	if len(results) != len(criteria) {
+		t.Fatalf("got %d results, want %d", len(results), len(criteria))
+	}
+	for i, want := range []string{"2:a", "3:a", "", "2:a", "1:a b c"} {
+		if results[i].Criterion != criteria[i] || results[i].Output != want {
+			t.Errorf("result %d = %q for %+v, want %q for %+v", i, results[i].Output, results[i].Criterion, want, criteria[i])
+		}
+	}
+	log, err := os.ReadFile(filepath.Join(dir, "runs.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "2:a\n3:a\n1:a b c\n"; string(log) != want {
+		t.Errorf("runs = %q, want %q", log, want)
+	}
+}
+
+func TestRunVerifySharedFailureFailsEveryCriterion(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	cases := []struct {
+		name    string
+		then    string
+		timeout time.Duration
+		exit    int
+		want    string
+	}{
+		{name: "failure", then: "echo boom; exit 3", exit: 3, want: "boom"},
+		{name: "timeout", then: "echo boom; sleep 30", timeout: time.Second, exit: -1, want: "timed out after 1s"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			command := countingCommand(tc.then)
+			criteria := []Criterion{{Text: "first", Command: command}, {Text: "second", Command: command}}
+			results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow, Timeout: tc.timeout}, nil)
+			if err != nil {
+				t.Fatalf("RunVerify: %v", err)
+			}
+			if n := commandRuns(t, dir); n != 1 {
+				t.Errorf("shared command ran %d times, want 1", n)
+			}
+			report := NewVerifyReport("x-1", VerifyProvenance{}, results)
+			KeepOutputs(&report, results)
+			for i, r := range report.Results {
+				if r.Criterion != criteria[i].Text || r.Status != string(VerifyFail) || r.ExitCode != tc.exit || !strings.Contains(r.Output, "boom") || !strings.Contains(r.Output, tc.want) {
+					t.Errorf("result %d = %+v, want its own criterion failed with the shared output", i, r)
+				}
+				if got, err := os.ReadFile(r.OutputFile); err != nil || string(got) != "boom\n" {
+					t.Errorf("result %d output_file %q = %q (%v), want the whole output", i, r.OutputFile, got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRunVerifySharedRefusalRefusesEveryCriterion(t *testing.T) {
+	dir := t.TempDir()
+	command := countingCommand("exit 0")
+	criteria := []Criterion{{Text: "first", Command: command}, {Text: "second", Command: command}}
+	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: []string{"go"}}, nil)
+	if err != nil {
+		t.Fatalf("RunVerify: %v", err)
+	}
+	for i, r := range results {
+		if r.Criterion != criteria[i] || r.Status != VerifyRefused || !strings.Contains(r.Output, "refused") {
+			t.Errorf("result %d = %+v, want its own criterion refused", i, r)
+		}
+	}
+	if n := commandRuns(t, dir); n != 0 {
+		t.Errorf("refused command ran %d times", n)
+	}
+}
+
+func TestRunVerifySecondVerificationRunsAgain(t *testing.T) {
+	dir := t.TempDir()
+	command := countingCommand("exit 0")
+	criteria := []Criterion{{Text: "first", Command: command}, {Text: "second", Command: command}}
+	for want := 1; want <= 2; want++ {
+		if _, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, nil); err != nil {
+			t.Fatalf("RunVerify: %v", err)
+		}
+		if n := commandRuns(t, dir); n != want {
+			t.Errorf("after verification %d the command had run %d times, want %d", want, n, want)
+		}
+	}
+}
+
 // TestRunVerifyUnverifiableReasonNeverRuns pins that an unverifiable reason is
 // data: it takes the unverified path with no command, and prose shaped like an
 // allow-listed command executes nothing.

@@ -3618,6 +3618,36 @@ func verifyReport(t *testing.T, session *mcp.ClientSession, acceptance string) t
 	return report
 }
 
+// Criteria naming one command share its run, and the next ticket_verify runs it
+// again.
+func TestVerifyRunsSharedCommandOnce(t *testing.T) {
+	session, repoDir := verifyServer(t)
+	const command = "  verify: /bin/sh -c 'echo ran >> runs.log; echo boom; exit 3'\n"
+
+	for want := 1; want <= 2; want++ {
+		report := verifyReport(t, session, "- First.\n"+command+"- Second.\n"+command)
+		runs, err := os.ReadFile(filepath.Join(repoDir, "runs.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(runs), "ran\n"); n != want {
+			t.Errorf("after verification %d the command had run %d times, want %d", want, n, want)
+		}
+		if len(report.Results) != 2 {
+			t.Fatalf("got %d results, want 2", len(report.Results))
+		}
+		for i, name := range []string{"First.", "Second."} {
+			r := report.Results[i]
+			if r.Criterion != name || r.Status != string(ticket.VerifyFail) || r.ExitCode != 3 || r.Output != "boom" {
+				t.Errorf("result %d = %+v, want %s failed with the shared output", i, r, name)
+			}
+			if got, err := os.ReadFile(r.OutputFile); err != nil || string(got) != "boom\n" {
+				t.Errorf("result %d output_file %q = %q (%v), want the whole output", i, r.OutputFile, got, err)
+			}
+		}
+	}
+}
+
 // The shape warp/work-dispatch-test-6b6a carried: an unverifiable claim nested
 // inside a verify line. ticket_verify reports it unverified with its reason
 // rather than refusing a program called "unverifiable:".

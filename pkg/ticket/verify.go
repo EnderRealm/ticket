@@ -436,11 +436,16 @@ func NewCriteriaReport(id string, criteria []Criterion) CriteriaReport {
 	return report
 }
 
-// RunVerify executes each criterion's command in dir, sequentially and in
-// order, each bounded by policy's timeout and by ctx. Criteria without commands
-// yield unverified results, and a criterion a person checks yields a waiting
-// one without running any command it also carries. An unusable dir is a single
-// error rather than a failure per criterion.
+// RunVerify executes the criteria's commands in dir, sequentially and in
+// criterion order, each bounded by policy's timeout and by ctx. Criteria without
+// commands yield unverified results, and a criterion a person checks yields a
+// waiting one without running any command it also carries. An unusable dir is a
+// single error rather than a failure per criterion.
+//
+// Commands that tokenize to the same argv run once per call, at the first
+// criterion naming them, and every criterion naming them gets that run's
+// result: dir, launcher and policy are the same for the whole call, so a repeat
+// would grade the same tree again. Nothing is kept between calls.
 //
 // A verify command is attacker-reachable content — ticket bodies are written by
 // agents and replicate across machines over the shared store's git remote — so
@@ -487,6 +492,7 @@ func RunVerify(ctx context.Context, criteria []Criterion, dir string, policy Ver
 
 	results := make([]VerifyResult, 0, len(criteria))
 	var vc *VerifyContext
+	ran := map[string]VerifyResult{}
 	for _, c := range criteria {
 		res := VerifyResult{Criterion: c, Status: VerifyUnverified}
 		switch c.Kind() {
@@ -499,7 +505,15 @@ func RunVerify(ctx context.Context, criteria []Criterion, dir string, policy Ver
 				if vc == nil {
 					vc = probeContext(ctx, dir, launcher)
 				}
-				res = runCriterion(ctx, c, argv, dir, policy, launcher)
+				// Quoted, so token boundaries stay part of the key.
+				key := fmt.Sprintf("%q", argv)
+				shared, done := ran[key]
+				if !done {
+					shared = runCriterion(ctx, c, argv, dir, policy, launcher)
+					ran[key] = shared
+				}
+				res = shared
+				res.Criterion = c
 			}
 		}
 		results = append(results, sanitizeResult(res))

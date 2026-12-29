@@ -39,6 +39,11 @@ Commands are execed as argv and never through a shell: quotes group
 arguments, and everything else (`;`, `|`, `&&`, `$()`, backticks, `~`) is
 literal text handed to the program.
 
+Commands run one at a time, in criterion order. Criteria whose commands parse
+to the same argv, however each is quoted, share one run: the command is execed
+once per verification, and every criterion naming it reports that run's status,
+exit code and output. Nothing is reused between verifications.
+
 ## `verify_allow`
 
 A command runs only if its program — the first word — exactly matches an entry
