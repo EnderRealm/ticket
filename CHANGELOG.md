@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [8.17.0] - 2026-12-28
 
 ### Added
 - `verify_checkouts`, a list of absolute paths beside a project's `path` in `~/.ticket/config.yaml`, names further checkouts `ticket_verify`'s `dir` accepts, along with linked worktrees of them. It is read from the local file only, a run with no `dir` stays in `path`, and the refusal of any other directory names the checkouts that are accepted.
