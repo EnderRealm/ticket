@@ -125,16 +125,23 @@ func VerifyTarget(cfg Config, namespace, implementation string) (name, dir strin
 
 // ValidateExecutionDir decides whether requested is somewhere a ticket whose
 // project is registered at configured may execute, and returns it canonical
-// (absolute, symlinks resolved) when it is. The configured checkout itself is
-// always accepted. Anything else must be the root of a git worktree that
-// shares the configured checkout's git common dir — a linked worktree of that
-// repository, which is where a harness verifies a candidate without disturbing
-// the main checkout. A subdirectory, a nested or unrelated repository, a
+// (absolute, symlinks resolved) when it is. further is that project's
+// verify_checkouts. The configured checkout and each further one are always
+// accepted. Anything else must be the root of a git worktree that shares the
+// git common dir of one of them — a linked worktree of that repository, which
+// is where a harness verifies a candidate without disturbing the main
+// checkout. A clone is never accepted for its origin URL, which whoever can
+// write the clone can set. A subdirectory, a nested or unrelated repository, a
 // directory that is not a git worktree, a path that does not exist, and a
 // symlink alias resolving to any of those are each refused naming why. The
 // check is over the resolved path, so an alias inside the checkout that points
 // out of the repository is judged by where it lands.
-func ValidateExecutionDir(configured, requested string) (string, error) {
+//
+// A further entry that is not absolute matches nothing: an empty or relative
+// one resolves against the process's working directory, which the config never
+// named. One that is missing, or is not itself a worktree root, has no linked
+// worktrees to accept — git would answer for the repository enclosing it.
+func ValidateExecutionDir(configured string, further []string, requested string) (string, error) {
 	if strings.TrimSpace(requested) == "" {
 		return "", fmt.Errorf("dir is empty")
 	}
@@ -149,9 +156,23 @@ func ValidateExecutionDir(configured, requested string) (string, error) {
 	if dir == canonicalPath(configured) {
 		return dir, nil
 	}
+	var checkouts []string
+	for _, checkout := range further {
+		if !filepath.IsAbs(checkout) {
+			continue
+		}
+		if dir == canonicalPath(checkout) {
+			return dir, nil
+		}
+		checkouts = append(checkouts, checkout)
+	}
+	alsoAccepted := ""
+	if len(checkouts) > 0 {
+		alsoAccepted = "; verify_checkouts also accepts " + strings.Join(checkouts, ", ")
+	}
 	top, ok := gitRoot(dir)
 	if !ok {
-		return "", fmt.Errorf("dir %s is not a git worktree of the configured checkout %s", dir, configured)
+		return "", fmt.Errorf("dir %s is not a git worktree of the configured checkout %s%s", dir, configured, alsoAccepted)
 	}
 	if canonicalPath(top) != dir {
 		return "", fmt.Errorf("dir %s is not a worktree root: it is inside the worktree at %s", dir, top)
@@ -160,12 +181,20 @@ func ValidateExecutionDir(configured, requested string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("dir %s: %w", dir, err)
 	}
+	for _, checkout := range checkouts {
+		if top, ok := gitRoot(checkout); !ok || canonicalPath(top) != canonicalPath(checkout) {
+			continue
+		}
+		if c, err := gitCommonDir(checkout); err == nil && c == common {
+			return dir, nil
+		}
+	}
 	configuredCommon, err := gitCommonDir(configured)
 	if err != nil {
-		return "", fmt.Errorf("configured checkout %s: %w", configured, err)
+		return "", fmt.Errorf("configured checkout %s: %w%s", configured, err, alsoAccepted)
 	}
 	if common != configuredCommon {
-		return "", fmt.Errorf("dir %s is not a worktree of the configured checkout %s: it belongs to another repository", dir, configured)
+		return "", fmt.Errorf("dir %s is not a worktree of the configured checkout %s: it belongs to another repository%s", dir, configured, alsoAccepted)
 	}
 	return dir, nil
 }

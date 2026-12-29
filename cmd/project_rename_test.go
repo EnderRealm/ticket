@@ -42,7 +42,7 @@ func renameFixture(t *testing.T) (string, string) {
 	cfg := project.Config{
 		CentralRoot: root,
 		Projects: map[string]project.ProjectConfig{
-			"NextBoard": {Path: repo, VerifyTimeout: "5m", Store: "central", AutoLink: true, AutoClose: true, RegisteredAt: "2026-11-28T01:58:33Z"},
+			"NextBoard": {Path: repo, VerifyTimeout: "5m", VerifyCheckouts: []string{"/clones/nextboard"}, Store: "central", AutoLink: true, AutoClose: true, RegisteredAt: "2026-11-28T01:58:33Z"},
 			"ingress":   {Path: t.TempDir(), Store: "central", AutoLink: true, AutoClose: true},
 		},
 	}
@@ -215,7 +215,7 @@ func TestProjectRenameRewritesEveryQualifiedReference(t *testing.T) {
 		t.Errorf("config still keys NextBoard: %+v", cfg.Projects)
 	}
 	p := cfg.Projects["nextboard"]
-	if p.Path != repo || p.VerifyTimeout != "5m" || !project.CentralRegistered(cfg, "nextboard") || p.RegisteredAt != "2026-11-28T01:58:33Z" || !p.AutoLink {
+	if p.Path != repo || p.VerifyTimeout != "5m" || !slices.Equal(p.VerifyCheckouts, []string{"/clones/nextboard"}) || !project.CentralRegistered(cfg, "nextboard") || p.RegisteredAt != "2026-11-28T01:58:33Z" || !p.AutoLink {
 		t.Errorf("nextboard entry = %+v, want NextBoard's carried over", p)
 	}
 	for _, path := range []string{filepath.Join(root, "config.yaml"), mustConfigPath(t)} {
@@ -408,7 +408,7 @@ func TestProjectRenamePickedUpOnASecondMachine(t *testing.T) {
 	runGit(t, rootA, "push", "-u", "origin", "HEAD")
 
 	// Machine B: its own clone and its own local config, with its own checkout
-	// path and verify_timeout for NextBoard.
+	// path, verify_timeout and verify_checkouts for NextBoard.
 	homeB := t.TempDir()
 	rootB := filepath.Join(t.TempDir(), "store")
 	if out, err := execCommand("git", "clone", bare, rootB); err != nil {
@@ -418,7 +418,7 @@ func TestProjectRenamePickedUpOnASecondMachine(t *testing.T) {
 	runGit(t, rootB, "config", "user.name", "b")
 	repoB := t.TempDir()
 	writeFile(t, filepath.Join(homeB, ".ticket", "config.yaml"),
-		"central_root: "+rootB+"\nprojects:\n  NextBoard:\n    path: "+repoB+"\n    verify_timeout: 9m\n")
+		"central_root: "+rootB+"\nprojects:\n  NextBoard:\n    path: "+repoB+"\n    verify_timeout: 9m\n    verify_checkouts: [/clones/b]\n")
 
 	if _, errOut, err := runRename(t, "NextBoard", "nextboard"); err != nil {
 		t.Fatalf("rename on A: %v\n%s", err, errOut)
@@ -455,8 +455,8 @@ func TestProjectRenamePickedUpOnASecondMachine(t *testing.T) {
 	if _, ok := cfg.Projects["NextBoard"]; ok {
 		t.Errorf("B's config still keys NextBoard: %+v", cfg.Projects)
 	}
-	if p := cfg.Projects["nextboard"]; p.Path != repoB || p.VerifyTimeout != "9m" || !project.CentralRegistered(cfg, "nextboard") {
-		t.Errorf("B's nextboard entry = %+v, want B's own path and timeout, registered", p)
+	if p := cfg.Projects["nextboard"]; p.Path != repoB || p.VerifyTimeout != "9m" || !slices.Equal(p.VerifyCheckouts, []string{"/clones/b"}) || !project.CentralRegistered(cfg, "nextboard") {
+		t.Errorf("B's nextboard entry = %+v, want B's own path, timeout and checkouts, registered", p)
 	}
 	if name, source := project.ResolveName(cfg, repoB, ""); name != "nextboard" || source != project.SourceConfig {
 		t.Errorf("B's checkout resolves to (%q, %q), want nextboard from config", name, source)

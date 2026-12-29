@@ -136,6 +136,13 @@ type ProjectConfig struct {
 	// that carries the ticket text a verify command comes from — a bound
 	// settable from there would be settable by whoever wrote the command.
 	VerifyTimeout string `yaml:"verify_timeout,omitempty" json:"verify_timeout,omitempty"`
+	// VerifyCheckouts names further checkouts of this project on this machine,
+	// as absolute paths, that ticket_verify's dir may select besides Path.
+	// ValidateExecutionDir is its only reader: everything else, the directory a
+	// run with no dir uses included, stays on Path. Local-only like Path: the
+	// shared config travels with the ticket store, so a checkout named there
+	// would be chosen by whoever can write the store.
+	VerifyCheckouts []string `yaml:"verify_checkouts,omitempty" json:"verify_checkouts,omitempty"`
 	// Store is the registration marker. "central" is the only value tk writes
 	// and the only one that means anything: tk resolves no other kind of store,
 	// so an entry carrying an old `store: local` reads as an unregistered
@@ -157,8 +164,8 @@ type ProjectConfig struct {
 
 // Load reads both local (~/.ticket/config.yaml) and shared (<central_root>/config.yaml)
 // configs, merging them into a single Config. Local fields (central_root, git_email,
-// git_name, default_store, sync_interval, per-project path and verify_timeout)
-// come from local config.
+// git_name, default_store, sync_interval, per-project path, verify_timeout and
+// verify_checkouts) come from local config.
 // Shared fields (journal_defaults_migrated, per-project store, auto_link,
 // auto_close, registered_at) come from shared config. Missing
 // files are not errors — returns what's available.
@@ -224,8 +231,8 @@ func LoadFor(centralRoot string) (Config, error) {
 }
 
 // Save writes the config to both local and shared files, splitting fields
-// appropriately. Local gets top-level fields + per-project path and
-// verify_timeout. Shared gets
+// appropriately. Local gets top-level fields + per-project path,
+// verify_timeout and verify_checkouts. Shared gets
 // journal_defaults_migrated and per-project store, auto_link, auto_close,
 // registered_at.
 func Save(cfg Config) error {
@@ -596,9 +603,9 @@ func centralStoreRootFromLocal(cfg Config) (string, error) {
 }
 
 // mergeConfigs combines local and shared configs. Local provides top-level fields
-// and per-project path and verify_timeout. Shared provides journal_defaults_migrated and per-project
-// store, auto_link, auto_close, registered_at. Projects present
-// in either source are included.
+// and per-project path, verify_timeout and verify_checkouts. Shared provides
+// journal_defaults_migrated and per-project store, auto_link, auto_close,
+// registered_at. Projects present in either source are included.
 func mergeConfigs(local, shared Config) Config {
 	merged := Config{
 		CentralRoot:  local.CentralRoot,
@@ -626,12 +633,13 @@ func mergeConfigs(local, shared Config) Config {
 		}
 	}
 
-	// Overlay local projects (path, verify_timeout, and fill in shared fields if
-	// not in shared)
+	// Overlay local projects (path, verify_timeout, verify_checkouts, and fill in
+	// shared fields if not in shared)
 	for name, lp := range local.Projects {
 		if existing, ok := merged.Projects[name]; ok {
 			existing.Path = lp.Path
 			existing.VerifyTimeout = lp.VerifyTimeout
+			existing.VerifyCheckouts = lp.VerifyCheckouts
 			merged.Projects[name] = existing
 		} else {
 			// Local-only project (backward compat)
@@ -667,10 +675,10 @@ func saveLocal(cfg Config, hasShared bool) error {
 
 	for name, p := range cfg.Projects {
 		if hasShared {
-			// Only store path and verify_timeout locally — shared fields go to
-			// shared config
-			if p.Path != "" || p.VerifyTimeout != "" {
-				localCfg.Projects[name] = ProjectConfig{Path: p.Path, VerifyTimeout: p.VerifyTimeout}
+			// Only store path, verify_timeout and verify_checkouts locally —
+			// shared fields go to shared config
+			if p.Path != "" || p.VerifyTimeout != "" || len(p.VerifyCheckouts) > 0 {
+				localCfg.Projects[name] = ProjectConfig{Path: p.Path, VerifyTimeout: p.VerifyTimeout, VerifyCheckouts: p.VerifyCheckouts}
 			}
 		} else {
 			// No shared config available — store everything locally

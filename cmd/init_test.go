@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -517,10 +518,10 @@ func TestInitRerunPreservesRegistration(t *testing.T) {
 	}
 }
 
-// verify_timeout is a hand-set, machine-local opt-in of the same kind: dropping
-// it on a re-run would silently restore the 120s default the project moved away
-// from, under a bound nobody chose.
-func TestInitRerunPreservesVerifyTimeout(t *testing.T) {
+// verify_timeout and verify_checkouts are hand-set, machine-local opt-ins of the
+// same kind: dropping them on a re-run would silently restore the 120s default
+// the project moved away from, and refuse the checkouts it named.
+func TestInitRerunPreservesVerifySettings(t *testing.T) {
 	home := setupTestHome(t)
 
 	centralRoot := filepath.Join(home, "central")
@@ -554,6 +555,7 @@ func TestInitRerunPreservesVerifyTimeout(t *testing.T) {
 	}
 	p := cfg.Projects["vtproject"]
 	p.VerifyTimeout = "300s"
+	p.VerifyCheckouts = []string{"/clones/vtproject"}
 	cfg.UpsertProject("vtproject", p)
 	if err := project.Save(cfg); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -573,6 +575,9 @@ func TestInitRerunPreservesVerifyTimeout(t *testing.T) {
 	}
 	if timeout != 300*time.Second {
 		t.Errorf("verify_timeout = %s, want 300s — re-running init cleared it", timeout)
+	}
+	if got := reloaded.Projects["vtproject"].VerifyCheckouts; !slices.Equal(got, []string{"/clones/vtproject"}) {
+		t.Errorf("verify_checkouts = %q, want the entry set before init re-ran", got)
 	}
 }
 
@@ -1194,7 +1199,7 @@ func TestInitLowercasesAnUnregisteredEntryMatchedByPath(t *testing.T) {
 	repo := filepath.Join(home, "checkout")
 	gitRepo(t, repo, "")
 	project.Save(project.Config{CentralRoot: centralRoot, Projects: map[string]project.ProjectConfig{
-		"NextBoard": {Path: repo, VerifyTimeout: "300s"},
+		"NextBoard": {Path: repo, VerifyTimeout: "300s", VerifyCheckouts: []string{"/clones/nextboard"}},
 	}})
 
 	stderr, err := initIn(t, repo, "")
@@ -1212,8 +1217,8 @@ func TestInitLowercasesAnUnregisteredEntryMatchedByPath(t *testing.T) {
 		t.Errorf("the unregistered entry was left beside its registration: %+v", cfg.Projects)
 	}
 	p := cfg.Projects["nextboard"]
-	if !project.CentralRegistered(cfg, "nextboard") || p.VerifyTimeout != "300s" {
-		t.Errorf("nextboard = %+v, want registered with verify_timeout carried over", p)
+	if !project.CentralRegistered(cfg, "nextboard") || p.VerifyTimeout != "300s" || !slices.Equal(p.VerifyCheckouts, []string{"/clones/nextboard"}) {
+		t.Errorf("nextboard = %+v, want registered with verify_timeout and verify_checkouts carried over", p)
 	}
 }
 

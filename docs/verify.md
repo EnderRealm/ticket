@@ -97,14 +97,15 @@ project rather than falling back to the default.
 
 ## When settings are read
 
-Both settings are read from `~/.ticket/config.yaml` at the start of every run,
+`verify_allow`, `verify_timeout` and `verify_checkouts` are read from
+`~/.ticket/config.yaml` at the start of every run,
 by `tk verify` and by `tk serve` alike, so an edit applies to the next run with
 no server restart. The staleness that does bite is a `tk serve` process older
 than the build that introduced a setting: a binary predating `verify_timeout`
 applies the 120s it was built with however current the config is, so restart
 the server after upgrading.
 
-`tk verify --policy` prints both as they would be enforced right now — the
+`tk verify --policy` prints the first two as they would be enforced right now — the
 allow-list and the resolved project's `verify_timeout` (120s when unset) — so
 verify lines can be written against it; `--json` for a script.
 `ticket_store_info` returns the same as `verify_policy`. An unreadable config is
@@ -142,13 +143,31 @@ commands are, before the first of them.
 ## MCP `dir` versus CLI `--dir`
 
 `--criterion`, `--no-record` and `--launcher` are CLI-only, and the
-`ticket_verify` MCP tool's `dir` is narrower than `--dir`: it accepts only the project's configured
-checkout or a linked git worktree of that repository, refuses anything else
-before running, and always records. An MCP caller's arguments are shaped by
+`ticket_verify` MCP tool's `dir` is narrower than `--dir`: it accepts only the
+project's configured checkout, a further checkout `verify_checkouts` names for
+the project, or a linked git worktree of either, refuses anything else before
+running, and always records. An MCP caller's arguments are shaped by
 ticket content, and a sandboxed client with no shell would gain reach it does
 not otherwise have; a CLI caller already has a shell and can run anything
 anywhere, so `--dir` is used as given and widens nothing for it. Nothing widens
 `verify_allow`.
+
+`verify_checkouts` is a list of absolute paths under the project in
+`~/.ticket/config.yaml`, beside its `path`:
+
+```yaml
+projects:
+    myproject:
+        path: /Users/you/code/myproject
+        verify_checkouts:
+            - /Users/Shared/clones/myproject
+```
+
+It is machine-local like `verify_timeout`: one in the shared config is ignored,
+since whoever can write the store could then choose where commands run. A clone
+it does not name is refused even when its origin is the project's, because
+whoever can write a clone can set its origin; the refusal names the checkouts
+that are accepted. A run with no `dir` stays in `path`.
 
 ## `acceptance_id`
 

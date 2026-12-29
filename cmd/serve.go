@@ -35,9 +35,10 @@ var serveCmd = &cobra.Command{
 		"server's /mcp instead: it opens a session for the project the working directory\n" +
 		"resolves to when the server holds it, and for none otherwise, forwards every\n" +
 		"tool unchanged, and runs ticket_verify, ticket_verify_status and\n" +
-		"ticket_verify_cancel here, in this machine's checkout or a linked worktree under\n" +
-		"its verify_allow and verify_timeout, recording through the server. It holds no\n" +
-		"store and runs no sync or journal watch. docs/api.md has the details.",
+		"ticket_verify_cancel here, in this machine's checkout, a further one its\n" +
+		"verify_checkouts names or a linked worktree of either, under its verify_allow and\n" +
+		"verify_timeout, recording through the server. It holds no store and runs no sync\n" +
+		"or journal watch. docs/api.md has the details.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()

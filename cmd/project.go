@@ -39,8 +39,9 @@ On another machine, run ` + "`tk sync`" + `, then the same ` + "`tk project rena
 That is the one case where a registered <new> is not refused: when the shared
 store already carries the rename (<new> registered with a store directory,
 <old> neither registered nor catalogued) and this machine's local config still
-keys its entry by <old>, only that entry (path, verify_timeout) moves to <new>,
-and the directory's spelling on disk is corrected if a pull left the old one.
+keys its entry by <old>, only that entry (path, verify_timeout,
+verify_checkouts) moves to <new>, and the directory's spelling on disk is
+corrected if a pull left the old one.
 
 Prints every file it changed.`,
 	Args: cobra.ExactArgs(2),

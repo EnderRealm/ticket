@@ -325,7 +325,7 @@ func TestValidateExecutionDir(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ValidateExecutionDir(checkout, tc.requested)
+			got, err := ValidateExecutionDir(checkout, nil, tc.requested)
 			if tc.wantErr == "" {
 				if err != nil || got != tc.want {
 					t.Fatalf("ValidateExecutionDir = %q, %v; want %q", got, err, tc.want)
@@ -348,10 +348,55 @@ func TestValidateExecutionDirWithoutGitCheckout(t *testing.T) {
 	checkout := t.TempDir()
 	other := t.TempDir()
 	gitRepo(t, other)
-	if got, err := ValidateExecutionDir(checkout, checkout); err != nil || got != canonicalPath(checkout) {
+	if got, err := ValidateExecutionDir(checkout, nil, checkout); err != nil || got != canonicalPath(checkout) {
 		t.Fatalf("ValidateExecutionDir(self) = %q, %v", got, err)
 	}
-	if got, err := ValidateExecutionDir(checkout, other); err == nil || !strings.Contains(err.Error(), "configured checkout") {
+	if got, err := ValidateExecutionDir(checkout, nil, other); err == nil || !strings.Contains(err.Error(), "configured checkout") {
 		t.Fatalf("ValidateExecutionDir(other) = %q, %v; want a refusal naming the configured checkout", got, err)
+	}
+}
+
+func TestValidateExecutionDirFurtherCheckouts(t *testing.T) {
+	base := canonicalPath(t.TempDir())
+	configured := filepath.Join(base, "main")
+	further := filepath.Join(base, "clone")
+	worktree := filepath.Join(base, "clone-wt")
+	enclosing := filepath.Join(base, "enclosing")
+	inside := filepath.Join(enclosing, "inside")
+	missing := filepath.Join(base, "missing")
+	for _, d := range []string{configured, further, inside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitRepo(t, further)
+	gitRepo(t, enclosing)
+	if out, err := exec.Command("git", "-C", further, "worktree", "add", "-q", worktree).CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v (%s)", err, out)
+	}
+
+	// Neither a missing or non-repository entry before it nor a configured
+	// checkout that is no repository stops a further checkout from matching.
+	for _, dir := range []string{further, worktree} {
+		if got, err := ValidateExecutionDir(configured, []string{missing, inside, further}, dir); err != nil || got != dir {
+			t.Errorf("ValidateExecutionDir(%s) = %q, %v; want it accepted", dir, got, err)
+		}
+	}
+
+	// An entry that is a plain directory inside a repository does not stand for
+	// that repository.
+	if got, err := ValidateExecutionDir(configured, []string{inside}, enclosing); err == nil {
+		t.Errorf("the repository enclosing an entry was accepted as %q", got)
+	}
+
+	// Empty and relative entries resolve against the working directory, which
+	// the config never named.
+	t.Chdir(further)
+	for _, entry := range []string{"", ".", "../clone"} {
+		for _, dir := range []string{further, worktree} {
+			if got, err := ValidateExecutionDir(configured, []string{entry}, dir); err == nil {
+				t.Errorf("entry %q accepted %q", entry, got)
+			}
+		}
 	}
 }

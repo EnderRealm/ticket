@@ -585,8 +585,9 @@ remote or the directory name) when the server holds that project, and for none o
 sending the token from `server_token_file` in the `Authorization` header alone. Every tool the
 session offers is forwarded with its name, schema and result unchanged. `ticket_verify`,
 `ticket_verify_status` and `ticket_verify_cancel` run in the adapter: the ticket is read from the
-server, the commands run in this machine's registered checkout, or with `dir` a linked worktree
-of it, under this machine's `verify_allow` and `verify_timeout`, and the report is recorded
+server, the commands run in this machine's registered checkout, or with `dir` a further one its
+`verify_checkouts` names or a linked worktree of either, under this
+machine's `verify_allow` and `verify_timeout`, and the report is recorded
 through `/api/verification_reports`. The result names the directory and the `acceptance_id`.
 Jobs belong to the adapter's stdio session: `ticket_verify_cancel` stops one, and a disconnect
 stops them all. `ticket_store_info`'s `verify_policy` is this machine's. The adapter holds no

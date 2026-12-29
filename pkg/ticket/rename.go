@@ -317,7 +317,7 @@ func (o *op) pickUpRename(res *ProjectRename, cfg project.Config, local project.
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("cannot pick up the rename of %q to %q: %s — nothing was changed", from, to, fmt.Sprintf(format, args...))
 	}
-	if p := cfg.Projects[to]; p.Path != "" || p.VerifyTimeout != "" {
+	if p := cfg.Projects[to]; p.Path != "" || p.VerifyTimeout != "" || len(p.VerifyCheckouts) > 0 {
 		return refuse("this machine's config already has an entry for %q (path %q)", to, p.Path)
 	}
 	if _, ok := cat.entry(from); ok {
@@ -342,7 +342,7 @@ func (o *op) pickUpRename(res *ProjectRename, cfg project.Config, local project.
 		res.Directory = fmt.Sprintf("%s/%s -> %s/%s", ticketsDirName, from, ticketsDirName, to)
 	}
 	p := cfg.Projects[to]
-	p.Path, p.VerifyTimeout = local.Path, local.VerifyTimeout
+	p.Path, p.VerifyTimeout, p.VerifyCheckouts = local.Path, local.VerifyTimeout, local.VerifyCheckouts
 	cfg.Projects[to] = p
 	delete(cfg.Projects, from)
 	if err := project.Save(cfg); err != nil {

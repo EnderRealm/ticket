@@ -3,6 +3,7 @@ package project
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -880,6 +881,44 @@ func TestVerifyTimeoutInSharedConfigIsIgnored(t *testing.T) {
 	}
 }
 
+// A project whose only local setting is verify_checkouts still keeps its entry,
+// and the list never reaches the config that travels with the store.
+func TestVerifyCheckoutsRoundTripIsLocalOnly(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	centralRoot := filepath.Join(home, "central")
+	os.MkdirAll(centralRoot, 0o755)
+
+	want := []string{"/clones/a", "/clones/b"}
+	cfg := Config{
+		CentralRoot: centralRoot,
+		Projects: map[string]ProjectConfig{
+			"proj":     {Path: "/local/proj", VerifyCheckouts: want, Store: "central"},
+			"pathless": {VerifyCheckouts: want, Store: "central"},
+		},
+	}
+	if err := Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	merged, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for _, name := range []string{"proj", "pathless"} {
+		if got := merged.Projects[name].VerifyCheckouts; !slices.Equal(got, want) {
+			t.Errorf("%s verify_checkouts = %q after a round-trip, want %q", name, got, want)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(centralRoot, configFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "verify_checkouts") {
+		t.Errorf("shared config carries verify_checkouts:\n%s", raw)
+	}
+}
+
 func TestVerifyTimeoutUnsetIsZero(t *testing.T) {
 	cfg := Config{Projects: map[string]ProjectConfig{"proj": {Path: "/local/proj"}}}
 
@@ -1087,7 +1126,7 @@ func TestRetiredAutoRetrospectKeyLoads(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	want := ProjectConfig{Path: "/local/mined", Store: "central", AutoLink: true, AutoClose: true, RegisteredAt: "2026-01-01T00:00:00Z"}
-	if got := loaded.Projects["mined"]; got != want {
+	if got := loaded.Projects["mined"]; !reflect.DeepEqual(got, want) {
 		t.Errorf("mined = %+v, want %+v", got, want)
 	}
 
