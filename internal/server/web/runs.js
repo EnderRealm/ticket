@@ -126,14 +126,14 @@ function renderJob(panel, ws, row, services) {
   const format = text => prose(text || '',ws.records,row.project)
   const links = ws.jobs.all.filter(t => t.ticket === row.ticket && t.id !== row.id)
   const report = run?.summary?.report
-  const decision = ws.decisions.find(d => d.id === row.ticket && d.kind === 'answer')
+  const decision = ws.decisions.find(d => d.id === row.ticket && d.kind === 'answer' && (!d.job || d.job.id === row.id))
   const q = run?.question
   const related = q && q.ticket === row.ticket && q.run_id === row.run_id ? q : row.question
   panel.innerHTML = resourceTop(runs,row,services.mobile) + `<div class="reader-grid"><div>
     <h2>${format(row.title)}</h2>
     <div class="metadata">${status(row)}${title(row.stage)} · ${escape(row.origin)} · ${row.run_id ? price(row) : 'Queued'} ${when(row.updated_at)}</div>
     ${ticketReference(ws,row.ticket)}
-    ${decision ? `<a href="#inbox?ticket=${encodeURIComponent(row.ticket)}">Open Inbox decision ${icon('right',14)}</a>` : ''}
+    ${decision ? `<a href="${rowLink('inbox',row.ticket)}">Open Inbox decision ${icon('right',14)}</a>` : ''}
     ${waiting ? `<section><h3>Queue position ${Number(waiting.position)}</h3><p>${format(waiting.waiting?.detail || waiting.state)}</p></section>` : ''}
     ${row.detailError ? `<div class="warning">${escape(row.detailError)} <button data-action="retry">Retry</button></div>` : ''}
     ${row.run_id && !row.detailError && !run ? '<p>Reading execution details…</p>' : ''}

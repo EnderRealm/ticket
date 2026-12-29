@@ -1,0 +1,41 @@
+.decision-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-6) var(--space-14); padding-top: var(--space-10); font-size: var(--data-size) }
+.decision-head a { display: inline-flex; align-items: center; gap: var(--space-4) }
+.decision-head .square { width: var(--size-compact); height: var(--size-compact); margin-left: auto }
+.decision.report { color: var(--accent-purple) }
+.draft-label { color: var(--warning); font-weight: var(--weight-medium) }
+.draft-label:empty { display: none }
+.tabs > small { margin-left: auto; white-space: nowrap }
+.held-draft { padding: var(--space-14); border: var(--panel-border); border-radius: var(--radius-control); background: var(--surface-quiet) }
+.held-draft h4 { font-size: var(--type-label); margin: var(--space-10) 0 var(--space-4) }
+.held-draft .prose { font-size: var(--type-label) }
+
+.report-review { display: grid; gap: var(--space-14); min-width: 0; margin-top: var(--space-20) }
+.report-compare { display: grid; gap: var(--space-14) }
+#detail .report-compare section { margin-top: 0; min-width: 0 }
+.report-compare .prose, .report-review .rounds .prose { font-size: var(--type-label) }
+.report-compare .words, .report-review .feedback { border-left: var(--line-selection) solid var(--border-strong); padding-left: var(--space-10) }
+.report-compare ul { margin: var(--space-8) 0; padding-left: var(--space-18); font-size: var(--data-size) }
+.report-compare section > p, .report-review .rounds > p { font-size: var(--type-meta); margin-top: var(--space-6) }
+.report-review summary { cursor: pointer; color: var(--action); padding-block: var(--space-6); font-size: var(--type-label) }
+.report-review h4 { font-size: var(--type-label); margin: var(--space-10) 0 var(--space-6) }
+.report-review .change { display: grid; gap: var(--space-6) }
+.report-review .prose > small { display: block }
+.report-review .change + .change, .report-review .rounds > p + .change { margin-top: var(--space-10) }
+.report-review .criteria { padding-top: var(--space-6) }
+.report-review .rounds > h4 ~ h4 { margin-top: var(--space-20) }
+.report-review .before, .report-review .after { padding: var(--space-8) var(--space-10); border-radius: var(--radius-control) }
+.report-review .before { background: var(--negative-soft) }
+.report-review .after { background: var(--positive-soft) }
+.report-form { padding: var(--space-14); border: var(--panel-border); border-radius: var(--radius-control); background: var(--surface-quiet) }
+.report-form .actions, .test-decision .actions { background: none; border-top: none; padding-block: 0; flex-wrap: wrap }
+.report-form .actions small { flex-basis: 100%; text-align: right }
+.report-form p { font-size: var(--type-meta) }
+.draft-state:empty { display: none }
+.draft-state p, .test-decision small.draft-state { color: var(--warning) }
+.test-decision small.draft-state { margin-right: auto }
+@container (min-width: 640px) {
+  .report-compare { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) }
+}
+@media (max-width: 720px) {
+  .report-form .actions button { flex: 1 1 auto; min-height: var(--size-touch) }
+}

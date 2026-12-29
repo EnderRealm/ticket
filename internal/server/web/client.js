@@ -68,7 +68,7 @@ export async function request(operation, body, signal, extraHeaders = {}) {
     throw new Error('The server did not return a Ticket response.')
   }
   if (!response.ok) {
-    throw Object.assign(new Error(data.error || 'Ticket request failed (' + response.status + ').'), {kind: data.kind})
+    throw Object.assign(new Error(data.error || 'Ticket request failed (' + response.status + ').'), {kind: data.kind, status: response.status})
   }
   return data
 }

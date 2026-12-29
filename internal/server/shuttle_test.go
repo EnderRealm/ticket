@@ -175,3 +175,84 @@ func TestWeaverShuttleActions(t *testing.T) {
 		t.Error("output status", code)
 	}
 }
+
+func TestWeaverShuttleTickets(t *testing.T) {
+	const base = `"contract_version":"weft-service/v2","host_id":"h-real","as_of":9`
+	var seen []string
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/service" {
+			body, _ := io.ReadAll(r.Body)
+			seen = append(seen, strings.TrimSpace(r.Method+" "+r.URL.RequestURI()+" "+r.Header.Get("Idempotency-Key")+string(body)))
+		}
+		fmt.Fprint(w, "{"+base+"}")
+	}))
+	defer host.Close()
+	root, ms := fixture(t)
+	srv := start(t, root, ms, WithShuttle(host.URL))
+	const body = `{"contract_version":"weft-service/v2","action":"keep","read_updated":"2026-12-28T10:00:00.000Z"}`
+	for _, tc := range []struct {
+		method, path string
+		admitted     bool
+	}{
+		{"GET", "tickets?project=loom-2", true},
+		{"GET", "tickets/loom/a-1.b_C", true},
+		{"GET", "tickets/loom/a-1/rework-rounds", true},
+		{"POST", "tickets/loom/a-1/report", true},
+		{"POST", "tickets/loom/a-1/correct", true},
+
+		{"GET", "tickets", false},
+		{"GET", "tickets?project=", false},
+		{"GET", "tickets?project=_root", false},
+		{"GET", "tickets?project=Loom", false},
+		{"GET", "tickets?project=loom&project=warp", false},
+		{"GET", "tickets?project=loom&status=ready", false},
+		{"GET", "tickets?project=loom%26x", false},
+		{"POST", "tickets?project=loom", false},
+		{"GET", "tickets/loom", false},
+		{"GET", "tickets/_root/a-1", false},
+		{"GET", "tickets/loom/a-1?full=1", false},
+		{"GET", "tickets/loom/%2e%2e", false},
+		{"GET", "tickets/loom/a%2Fb", false},
+		{"GET", "tickets/loom/a-1/report", false},
+		{"GET", "tickets/loom/a-1/correct", false},
+		{"POST", "tickets/loom/a-1", false},
+		{"POST", "tickets/loom/a-1/rework-rounds", false},
+		{"POST", "tickets/loom/a-1/report?force=1", false},
+		{"POST", "tickets/loom/a-1/test", false},
+		{"POST", "tickets/loom/a-1/edit", false},
+		{"PUT", "tickets/loom/a-1/report", false},
+	} {
+		var sent io.Reader
+		if tc.method != http.MethodGet {
+			sent = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(tc.method, srv.url+"/api/shuttle/"+tc.path, sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+ownerToken)
+		req.Header.Set("X-Weaver-Shuttle-Origin", host.URL)
+		req.Header.Set("X-Weaver-Shuttle-Token", "shuttle-only")
+		req.Header.Set("X-Weaver-Shuttle-Host", "h-real")
+		req.Header.Set("Idempotency-Key", "operation-1")
+		seen = nil
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if !tc.admitted {
+			if resp.StatusCode < 400 || len(seen) != 0 {
+				t.Errorf("%s %s: %d reached Shuttle as %q", tc.method, tc.path, resp.StatusCode, seen)
+			}
+			continue
+		}
+		want := tc.method + " /v2/" + tc.path
+		if tc.method == http.MethodPost {
+			want += " operation-1" + body
+		}
+		if resp.StatusCode != 200 || len(seen) != 1 || seen[0] != want {
+			t.Errorf("%s %s: %d forwarded %q", tc.method, tc.path, resp.StatusCode, seen)
+		}
+	}
+}

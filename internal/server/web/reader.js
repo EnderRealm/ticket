@@ -1,4 +1,5 @@
 import {icon} from './icons.js'
+import {readyIssue} from './report.js'
 import {badge, button, count, escape, idButton, priority, prose, recordTitle, rowLink, stamp, terminal, title} from './ui.js'
 
 export function typeLabel(type) {
@@ -84,19 +85,19 @@ function acceptance(text, format) {
   const body = items.every(line => line.startsWith('- ')) ?
     `<ol>${items.map(line => `<li class="prose">${format(line.slice(2))}</li>`).join('')}</ol>` :
     `<div class="prose">${format(text)}</div>`
-  return `<section><h3>Acceptance criteria</h3>${body}</section>`
+  return `<section data-section="Acceptance"><h3>Acceptance criteria</h3>${body}</section>`
 }
 
-export function detail(ws, t, record, mobile = false) {
+export function detail(ws, t, record, mobile = false, head = '') {
   const format = text => prose(text, ws.records, t.project)
-  const section = (heading, value) => value ? `<section><h3>${heading}</h3>
+  const section = (heading, value) => value ? `<section data-section="${heading}"><h3>${heading}</h3>
     <div class="prose">${format(value.trim())}</div></section>` : ''
   const controls = `<div class="reader-top">
-    ${mobile ? button('dismiss', 'Back to ticket list', 'left') : ''}${idButton(t.id)}
+    ${mobile ? button('dismiss', 'Back to list', 'left') : ''}${idButton(t.id)}
     ${record && t.revision && record.precondition === t.revision ? button('edit-ticket', 'Edit ticket', 'edit', t.id) : ''}
     ${button('pad-edit', ws.saved?.some(item => item.id === t.id) ? 'Edit Scratch pad comment' : 'Add to Scratch pad', 'bookmark', t.id)}
     ${button('url', 'Copy ticket link', 'link', t.id)}${mobile ? '' : button('dismiss', 'Hide details', 'close')}</div>`
-  const info = `<h2>${format(t.title)}</h2>
+  const info = `${head}<h2>${format(t.title)}</h2>
     <div class="metadata">${badge(t.status)}${t.blocked ? badge('blocked') : t.frontier ? badge('frontier','On frontier') : ''}
       ${typeLabel(t.type)}${priority(t)}<time>Updated ${stamp(t.changed)}</time></div>`
   if (!record) return controls + info + '<p role="status">Loading ticket…</p>'
@@ -105,9 +106,10 @@ export function detail(ws, t, record, mobile = false) {
       <button data-action="retry">Refresh</button></div>`
   }
   const pending = ws.decisions?.find(item => item.id === t.id && item.kind === 'grooming')
+  const issue = readyIssue(t.id)
   const grooming = !pending ? '' : `<div class="decision-actions">
     <button class="secondary" data-action="groom" data-value="${escape(pending.key)}">${t.status === 'ready' ? 'Acknowledge' : 'Keep in backlog'}</button>
-    ${t.status === 'backlog' ? `<button class="primary" data-action="ready" data-value="${escape(t.id)}">Mark ready</button>` : ''}
+    ${t.status === 'backlog' ? `<button class="primary" data-action="ready" data-value="${escape(t.id)}" ${issue ? 'disabled' : ''}>Mark ready</button>${issue ? `<small>${issue}</small>` : ''}` : ''}
   </div>`
   const links = related(ws, t)
   return controls + `<div class="reader-grid"><div>
@@ -115,10 +117,10 @@ export function detail(ws, t, record, mobile = false) {
     ${ws.jobs?.all.some(r => r.ticket === t.id) ?
       `<a href="#runs?ticket=${encodeURIComponent(t.id)}">Run history ${icon('right',14)}</a>` : ''}
     ${ws.loom && ws.loom.state !== 'disabled' ? `<a href="#sessions?ticket=${encodeURIComponent(t.id)}">Sessions ${icon('right',14)}</a>` : ''}
-    ${epicProgress(ws, t)}<div class="manual-slot"></div>${grooming}
+    ${epicProgress(ws, t)}<div class="manual-slot"></div><div class="report-slot"></div><div class="held-slot"></div>${grooming}
     ${section('Question', record.question)}
     ${section('Waiting on', record.waiting_on)}
-    ${record.description ? `<section class="prose">${format(record.description.trim())}</section>` : ''}
+    ${record.description ? `<section class="prose" data-section="Description">${format(record.description.trim())}</section>` : ''}
     ${section('Design', record.design)}
     ${section('Steps', record.how?.join('\n'))}
     ${section('Commands', record.commands?.join('\n'))}

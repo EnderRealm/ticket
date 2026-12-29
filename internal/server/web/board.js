@@ -1,4 +1,5 @@
 import {icon, mark} from './icons.js'
+import {readyIssue} from './report.js'
 import {badge, count, escape, idButton, priority, recordTitle, statuses, title} from './ui.js'
 
 export function boardSelector(board, name = 'Kanban') {
@@ -13,7 +14,7 @@ export function moveIssue(ticket, destination) {
   if (ticket.type === 'epic') return 'Status follows members'
   if (!ticket.revision) return 'Refresh before moving'
   if (ticket.status === 'testing' && ['ready','done'].includes(destination)) return 'Record a test result in Test'
-  return ''
+  return destination === 'ready' ? readyIssue(ticket.id) : ''
 }
 
 function card(ws, t, selected) {

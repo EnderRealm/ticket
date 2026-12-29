@@ -1,7 +1,8 @@
+import {decide, decisionOrder, kinds} from './decisions.js'
 import {directory, matchesStatus, membership} from './directory.js'
-import {projectName, terminal} from './ui.js'
+import {projectName} from './ui.js'
 
-export function workspace(data, {asOf = Date.now(), layout: saved, selected, later: deferred, groomed = new Set(), scratch} = {}) {
+export function workspace(data, {asOf = Date.now(), layout: saved, selected, later: deferred, groomed = new Set(), decided = new Set(), scratch} = {}) {
   if (!data?.snapshot || !Array.isArray(data.namespaces) || !Array.isArray(data.tickets) ||
       typeof data.complete !== 'boolean') {
     throw new Error('This server did not return a Weaver dashboard.')
@@ -28,21 +29,10 @@ export function workspace(data, {asOf = Date.now(), layout: saved, selected, lat
     t.stage = t.progress < 0 ? 'empty' : t.progress === 1 ? 'finished' : t.progress ? 'partial' : 'pending'
   }
   const tickets = Array.from(records.values()).filter(t => selection.has(t.project))
+  // A Set keeps its keys in the order they were deferred.
   const later = new Set(deferred)
-  const decisions = []
-  for (const ticket of tickets) {
-    if (terminal(ticket) || ticket.type === 'epic') continue
-    let kind
-    if (ticket.question?.trim()) kind = 'answer'
-    else if (ticket.status === 'testing') kind = 'test'
-    else if (ticket.hasCriteria && ['ready', 'backlog'].includes(ticket.status) &&
-             ticket.workflow_kind !== 'generic' && !ticket.claim?.live) kind = 'grooming'
-    if (!kind) continue
-    const key = [kind, ticket.id, ticket.revision].join('|')
-    if (kind === 'grooming' && groomed.has(key)) continue
-    decisions.push({...ticket, kind, key, later: later.has(key)})
-  }
-  const ws = {data, asOf, layout, records, members, selection, projects, groups, tickets, decisions, later, groomed}
+  const ws = {data, asOf, layout, records, members, selection, projects, groups, tickets, later, groomed, decided}
+  ws.decisions = decide(ws)
   setPad(ws, scratch)
   return ws
 }
@@ -86,7 +76,7 @@ export const initialFilters = page => ({
 
 export function matches(t, query) {
   if (!query) return true
-  const text = [t.id, t.title, projectName(t.project), t.question, t.comment, ...(t.tags || []), ...(t.checks || []).map(c => c.criterion + ' ' + c.instruction)].join(' ').toLowerCase()
+  const text = [t.id, t.title, projectName(t.project), t.question, t.report?.words, t.comment, ...(t.tags || []), ...(t.checks || []).map(c => c.criterion + ' ' + c.instruction)].join(' ').toLowerCase()
   return query.toLowerCase().trim().split(/\s+/).every(word => text.includes(word))
 }
 
@@ -96,11 +86,8 @@ function compare(a, b, field) {
   if (field === 'progress') return a.progress - b.progress
   if (field === 'testCount') return a.testCount - b.testCount
   if (field === 'priority') return a.priority - b.priority
-  if (field === 'kind') {
-    const kinds = ['answer', 'test', 'report', 'grooming']
-    return kinds.indexOf(a.kind) - kinds.indexOf(b.kind)
-  }
-  if (field === 'age') return Date.parse(b.changed) - Date.parse(a.changed)
+  if (field === 'kind') return kinds.indexOf(a.kind) - kinds.indexOf(b.kind)
+  if (field === 'age') return Date.parse(a.since) - Date.parse(b.since)
   if (field === 'changed') return Date.parse(a.changed) - Date.parse(b.changed)
   return String(a[field]).localeCompare(String(b[field]))
 }
@@ -122,13 +109,15 @@ export function filtered(ws, page, filters) {
   })
   const total = rows.length
   const result = rows.filter(t => !filters.kind || t.kind === filters.kind)
+  const deferred = inbox ? [...ws.later] : []
   result.sort((a, b) => {
     if (inbox && a.later !== b.later) return a.later ? 1 : -1
+    if (inbox && a.later) return deferred.indexOf(a.key) - deferred.indexOf(b.key)
     if (inbox && filters.sort === 'priority' && (a.kind === 'answer') !== (b.kind === 'answer')) {
       return a.kind === 'answer' ? -1 : 1
     }
     const order = compare(a, b, filters.sort) * filters.direction
-    return order || (inbox && (compare(a, b, 'kind') || compare(a, b, 'changed'))) || a.id.localeCompare(b.id)
+    return order || (inbox && decisionOrder(a, b)) || a.id.localeCompare(b.id)
   })
   return {total, result, amount: kind => rows.filter(t => t.kind === kind).length}
 }

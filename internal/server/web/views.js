@@ -1,3 +1,4 @@
+import {gaps, reading} from './decisions.js'
 import {icon, mark} from './icons.js'
 import {metricFilters} from './directory.js'
 import {typeLabel} from './reader.js'
@@ -30,10 +31,10 @@ export function rail(ws, page) {
   return `<nav aria-label="Main navigation">${nav}</nav>${projectRail(ws)}`
 }
 
-const kinds = {answer: ['Answer', 'reply'], test: ['Test', 'lab'], grooming: ['Grooming', 'list']}
+export const kindLabels = {answer: ['Answer', 'reply'], test: ['Test', 'lab'], report: ['Report', 'bug'], grooming: ['Grooming', 'list']}
 const sortLabels = {
   priority: 'Priority', title: 'Title', id: 'ID', project: 'Project', changed: 'Updated',
-  position: 'Manual order', edited: 'Comment edited', progress: 'Progress', age: 'Waiting', testCount: 'Checks', kind: 'Decision', status: 'Status', type: 'Type'
+  position: 'Manual order', edited: 'Comment edited', progress: 'Progress', age: 'Waiting since', testCount: 'Checks', kind: 'Decision', status: 'Status', type: 'Type'
 }
 
 export function toolbar(ws, page, f) {
@@ -93,27 +94,28 @@ function opener(ticket, page = 'tickets') {
   return `<a class="row-hit" href="${rowLink(page, ticket.id)}" aria-label="Open ${escape(ticket.title)}"></a>`
 }
 
-export function inboxTabs(rows, filters) {
-  return `<div class="tabs">${[['', ['All']], ...Object.entries(kinds)].map(([key, [label]]) =>
+export function inboxTabs(ws, rows, filters) {
+  return `<div class="tabs">${[['', ['All']], ...Object.entries(kindLabels)].map(([key, [label]]) =>
     `<button data-action="kind" data-value="${key}" aria-pressed="${filters.kind === key}">
       ${key ? label + (key === 'grooming' ? '' : 's') : label} ${count(key ? rows.amount(key) : rows.total)}</button>`
-  ).join('')}</div>`
+  ).join('')}${reading(ws) ? '<small role="status">Reading Shuttle…</small>' : ''}</div>`
 }
 
-export function inbox(ws, rows, filters) {
-  return `<div class="panel scroll list inbox-list">
+export function inbox(ws, rows, filters, selected, draft) {
+  return `<div class="panel scroll list ticket-list inbox-list">
     <div class="columns inbox-line">
       ${heading(filters, 'title', 'Work')}${heading(filters, 'kind')}${heading(filters, 'priority')}
-      ${heading(filters, 'age')}<span>Later</span><span></span>
+      ${heading(filters, 'age', 'Waiting')}<span>Later</span><span></span>
     </div>
     ${rows.map(t => {
-      const [kind, glyph] = kinds[t.kind]
+      const [kind, glyph] = kindLabels[t.kind]
       const detail = t.kind === 'test' ? t.testCount + (t.testCount === 1 ? ' check' : ' checks') :
-        t.kind === 'answer' ? 'Needs input' : title(t.status)
-      return `<div class="record inbox-line" draggable="true" data-id="${escape(t.id)}">
-        ${opener(t)}${subject(ws, t, t.kind === 'answer' ? t.question : t.title)}
-        <div class="decision ${t.kind}"><span>${icon(glyph, 14)}${kind}</span><small>${detail}</small></div>
-        ${priority(t)}<time title="${stamp(t.changed)}">${age(t.changed)}</time>
+        t.kind === 'answer' ? t.job?.question.questions?.length > 1 ? t.job.question.questions.length + ' questions' : 'Needs input' :
+        t.kind === 'report' ? (t.report.finding ? 'Finding' : 'To review') : title(t.status)
+      return `<div class="record inbox-line" draggable="true" data-id="${escape(t.id)}" ${t.id === selected ? 'aria-current="true"' : ''}>
+        ${opener(t, 'inbox')}${subject(ws, t, t.kind === 'answer' ? t.question : t.title)}
+        <div class="decision ${t.kind}"><span>${icon(glyph, 14)}${kind}</span><small>${detail}</small><small class="draft-label">${draft(t)}</small></div>
+        ${priority(t)}<time title="${stamp(t.since)}">${age(t.since)}</time>
         ${button('later', t.later ? 'Return to priority order' : 'Move to end of inbox', t.later ? 'undo' : 'postpone', t.key)}
         ${icon('right', 14)}</div>`
     }).join('')}
@@ -153,7 +155,11 @@ export function noMatches(ws, page) {
   if (!ws.projects.length) return empty('Choose projects', 'Select the projects to include here.',
     '<a href="#projects" class="primary">View projects</a>')
   if (!ws.data.complete) return empty('No matches in this partial view', 'Some tickets could not be read. Refresh to try again.')
-  if (page === 'inbox' && !ws.decisions.length) return empty('Inbox clear', 'No ticket decisions are waiting in your selected projects.')
+  if (page === 'inbox' && !ws.decisions.length) {
+    if (reading(ws)) return empty('Reading Shuttle…', 'No ticket decisions are waiting. Job questions and reports are still loading.')
+    return gaps(ws).length ? empty('No decisions found', 'Shuttle was not read in full, so others may be waiting.') :
+      empty('Inbox clear', 'No decisions are waiting in your selected projects.')
+  }
   if (page === 'test' && !ws.tickets.some(t => t.status === 'testing')) return empty('Testing queue clear', 'No selected tickets are waiting for tests.')
   if (page === 'epics' && !ws.tickets.some(t => t.type === 'epic')) return empty('No epics', 'No selected projects have epics.')
   if (page === 'tickets' && !ws.tickets.length) return empty('No tickets', 'There are no tickets in your selected projects.')

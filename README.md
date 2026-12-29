@@ -737,7 +737,11 @@ a configured client token. The browser keeps the token in memory until you disco
 reload. Changing the server URL opens Weaver at that origin and asks for its own token.
 The app ships in the binary and needs no separate frontend server or build step.
 
-Inbox lists ticket questions, tests and grooming decisions. Projects shows status counts,
+Inbox lists job questions, tests, report proposals and grooming decisions, one per ticket.
+Unresolved answers come first, then priority, decision type and the longest wait. **Later**
+moves a decision to the end until its ticket changes. Open the exact job or ticket from a
+decision and use Back to return to the same filters, order and place. Answering a parked job
+and reviewing a report need Shuttle, below. Projects shows status counts,
 the frontier and seven-day velocity. Pin the namespaces to include in your workspace.
 Drag cards or rail entries to reorder them within or between named groups. The handle
 also opens move, size and archive controls. Restore an archived project in **Manage
@@ -787,6 +791,14 @@ controls follow Shuttle's capabilities and the run revision. Resume and
 answers may queue work. A fresh retry requires confirming the retained
 worktree and head. Project cards link to matching history and identify
 incomplete cost coverage.
+
+Inbox can then answer a parked job, with optional instructions, and compare a report
+with its proposed ticket and earlier rework. Choose **Keep in backlog**, **Rework** or
+**Promote**, as the host supports. Corrections to the wording block a plain promotion.
+**Apply corrections and promote** sends both in one request. Unsent answers, feedback and
+corrections stay in this tab until you reload or disconnect, and their rows are marked.
+If the ticket changes first, the draft stays for you to compare with the new revision.
+If its decision leaves the Inbox, the ticket shows what you wrote until you discard it.
 
 **Books** requires the `books` capability in Shuttle discovery. Search by
 book or phase, review goals and exit criteria, and open a step in Tickets.

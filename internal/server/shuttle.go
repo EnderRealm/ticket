@@ -36,6 +36,11 @@ var shuttleID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 var shuttleNotebook = regexp.MustCompile(`^observers/[a-zA-Z0-9_-]{1,64}/[a-zA-Z0-9_-]{1,64}/entries(/[a-zA-Z0-9_-]{1,64})?$`)
 var shuttleBook = regexp.MustCompile(`^books/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+$`)
 var shuttleRun = regexp.MustCompile(`^runs/([A-Za-z0-9-]{1,64})(?:/(answer|resume|stop|fresh|output))?$`)
+
+// The project half is the contract's grammar, which is the one tk registers
+// names under (project.NamePattern). Shuttle serves no other name.
+var shuttleTicket = regexp.MustCompile(`^tickets/[a-z0-9][a-z0-9-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*(?:/(report|correct|rework-rounds))?$`)
+var shuttleTickets = regexp.MustCompile(`^project=[a-z0-9][a-z0-9-]*$`)
 var shuttleOutput = regexp.MustCompile(`^segment=[0-9]+&stage=[a-zA-Z0-9_-]+&occurrence=[0-9]+&attempt=[0-9]+$`)
 var operationID = regexp.MustCompile(`^[A-Za-z0-9-]{1,128}$`)
 
@@ -58,8 +63,21 @@ func shuttlePath(r *http.Request) string {
 		}
 		return ""
 	}
+	if m := shuttleTicket.FindStringSubmatch(resource); m != nil {
+		method := http.MethodGet
+		if m[1] == "report" || m[1] == "correct" {
+			method = http.MethodPost
+		}
+		if r.Method == method && r.URL.RawQuery == "" {
+			return "/v2/" + resource
+		}
+		return ""
+	}
 	if r.Method != http.MethodGet {
 		return ""
+	}
+	if resource == "tickets" && shuttleTickets.MatchString(r.URL.RawQuery) {
+		return "/v2/tickets?" + r.URL.RawQuery
 	}
 	if r.URL.RawQuery != "" {
 		if resource != "runs" {

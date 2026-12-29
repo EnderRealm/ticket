@@ -1,18 +1,26 @@
 import {request} from './client.js'
-import {count, escape, prose, stamp, title} from './ui.js'
+import {count, escape, evidence, prose, stamp} from './ui.js'
 
 const drafts = new Map()
 export const clearChecks = () => drafts.clear()
+export const testKey = t => t.id + '|' + t.revision
+const written = state => state.answers.some(Boolean) || Boolean(state.note.trim())
+const progress = state => !state ? '' : state.conflict || state.expired ? 'Not sent' :
+  state.request ? 'Not confirmed' : written(state) ? 'Unsaved' : ''
+export const testDraft = t => progress(drafts.get(testKey(t)))
 
-function evidence(record) {
-  const links = (record.attachments || []).filter(item => /^https:\/\//i.test(item.link)).map(item =>
-    `<a href="${escape(item.link)}" target="_blank" rel="noopener noreferrer">${escape(title(item.role))} image ↗</a>`)
-  const commit = record.outputs?.commit
-  if (commit) links.push(`<code>${escape(commit)}</code>`)
-  return links.length ? `<div class="evidence">${links.join('')}</div>` : ''
+// Results not delivered. A draft belongs to the revision it was written on, so
+// a changed ticket has no form for it and its checks start over.
+export function heldTests() {
+  return [...drafts].filter(([,state]) => written(state)).map(([key,state]) => ({
+    key, ticket:state.ticket, label:'Test result', state:progress(state), busy:state.busy, error:state.error,
+    parts:[...(state.note.trim() ? [['Test note',state.note]] : []),
+      ...state.checks.map((check,i) => [`${i+1}. ${check.criterion}`,state.answers[i]]).filter(([,answer]) => answer)],
+    discard:() => drafts.delete(key)
+  }))
 }
 
-export function testControls(element, ws, t, record, onResult) {
+export function testControls(element, ws, t, record, onResult, redraw, onDraft = () => {}) {
   const status = t.status
   const testing = status === 'testing'
   const last = record.last_test
@@ -22,8 +30,17 @@ export function testControls(element, ws, t, record, onResult) {
   const format = value => prose(value || '', ws.records, t.project)
   const key = t.id + '|' + record.precondition
   const checks = t.checks
-  const state = drafts.get(key) || {answers:checks.map(() => ''), note:''}
-  const keep = () => drafts.set(key, state)
+  const state = drafts.get(key) || {ticket:t.id, checks, answers:checks.map(() => ''), note:''}
+  const keep = () => { drafts.set(key, state); onDraft() }
+  // A refusal holds for the read it was made on. An unconfirmed request stays
+  // until its outcome is known.
+  if (state.record !== record && (state.conflict || state.expired)) {
+    if (state.conflict) delete state.request
+    state.conflict = state.expired = false
+    state.error = ''
+    onDraft()
+  }
+  state.record = record
   const help = testing && !checks.length ? '<p class="warning">This ticket has no manual steps. Review its criteria before recording a result.</p>' : ''
   element.innerHTML = `<section class="test-decision">
     <h3>${testing ? 'Manual test ' + count(checks.length) : 'Last test · ' + escape(last.result)}</h3>
@@ -89,6 +106,7 @@ export function testControls(element, ws, t, record, onResult) {
       const result = await request('ticket_apply_action', state.request)
       if (result.ticket?.id !== t.id || result.receipt?.id !== state.request.action_id) throw new Error('Unrecognized action receipt.')
       state.done = true
+      drafts.delete(key)
     } catch (err) {
       if (err.name === 'AbortError') return
       state.expired = err.kind === 'unauthenticated'
@@ -98,10 +116,14 @@ export function testControls(element, ws, t, record, onResult) {
     } finally {
       state.busy = false
       update()
+      onDraft()
       if (form.isConnected) result.scrollIntoView({block:'nearest'})
     }
-    if (!state.done) return
-    drafts.delete(key)
+    if (!state.done) {
+      // Provider results can redraw this form while its request is out.
+      if (!form.isConnected) redraw()
+      return
+    }
     await onResult(t.id, transition)
   }
   update()

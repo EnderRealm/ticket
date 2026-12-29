@@ -69,6 +69,14 @@ export function empty(heading, explanation, actions = '') {
   return `<div class="empty"><h2>${escape(heading)}</h2><p>${escape(explanation)}</p>${actions}</div>`
 }
 
+export function evidence(record) {
+  const links = (record.attachments || []).filter(item => /^https:\/\//i.test(item.link)).map(item =>
+    `<a href="${escape(item.link)}" target="_blank" rel="noopener noreferrer">${escape(title(item.role))} image ↗</a>`)
+  const commit = record.outputs?.commit
+  if (commit) links.push(`<code>${escape(commit)}</code>`)
+  return links.length ? `<div class="evidence">${links.join('')}</div>` : ''
+}
+
 export function modal(heading, html) {
   const dialog = $('dialog')
   dialog.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${escape(heading)}</h2>

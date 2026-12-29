@@ -2,8 +2,10 @@ import {activity} from './activity.js'
 import {boardSelector, kanban, moveIssue} from './board.js'
 import {books} from './books.js'
 import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
+import {currentReceipts, decide, decisionKey, gaps, reading as shuttleReading} from './decisions.js'
 import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
+import {decisionHead, decisionPanel, draftOf, heldDrafts, strayDrafts} from './inbox.js'
 import {knowledge, loadKnowledge, renderCitations} from './knowledge.js'
 import {Loom} from './loom.js'
 import {clearChecks, testControls} from './manual.js'
@@ -12,6 +14,7 @@ import {filtered, initialFilters, matches, setPad, workspace} from './model.js'
 import {observers} from './observers.js'
 import {projects, projectControls} from './projects.js'
 import {detail} from './reader.js'
+import {clearReports, readyIssue, reportStatus} from './report.js'
 import {resourceFilters, resourceList, resourceRows, resourceToolbar} from './resource.js'
 import {clearRunActions} from './run-actions.js'
 import {jobs} from './run-model.js'
@@ -19,7 +22,7 @@ import {jobEvidence, jobSummary, runs} from './runs.js'
 import {scratchControls, scratchList} from './scratch.js'
 import {sessions} from './sessions.js'
 import {settings} from './settings.js'
-import {scopeShuttle, served, Shuttle} from './shuttle.js'
+import {scopeShuttle, served, settled, Shuttle} from './shuttle.js'
 import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, rowLink, stamp, ticketLink, title, toast} from './ui.js'
 import * as views from './views.js'
 
@@ -30,11 +33,12 @@ const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
 const phone = matchMedia('(max-width: 720px)')
 const resources = {runs, books, observers, sessions, activity, metrics, knowledge}
-const detailPages = ['tickets', 'test', 'epics', ...Object.keys(resources)]
-const pages = ['inbox', 'projects', 'scratch', ...detailPages]
+const detailPages = ['inbox', 'tickets', 'test', 'epics', ...Object.keys(resources)]
+const pages = ['projects', 'scratch', ...detailPages]
 const filters = {}
 let ws, updated, error, loading = false, page = 'inbox', focusID = ''
-let refreshing, reading, loaded
+let refreshing, reading, loaded, readied
+const decided = new Set()
 const batch = 100
 let start = 0, end = batch
 let selectedID = '', listTop = 0, detailTop = 0
@@ -109,9 +113,6 @@ function route(view = history.state) {
     if (search || !focusID) filters[page] = resourceFilters(spec,params)
     else if (ws && !pageRows().result.some(row => row.id === focusID)) filters[page] = defaults(page)
   }
-  else if (page === 'inbox' && params.has('ticket')) {
-    filters.inbox = {...defaults('inbox'), query:params.get('ticket'), kind:'answer'}
-  }
   else if (!spec && detailPages.includes(page) && page !== 'tickets' && search) {
     filters[page] = {...initialFilters(page), project: new URLSearchParams(search).get('project') || ''}
   }
@@ -132,7 +133,10 @@ function route(view = history.state) {
   if (spec && focusID && !view && dock === 'hidden') dock = 'right'
   if (!spec && ws && focusID && ws.records.has(focusID)) {
     if (!view && dock === 'hidden') dock = 'right'
-    if (!filtered(ws, page, filters[page]).result.some(t => t.id === focusID)) {
+    // A decision can arrive with Shuttle's results or be gone. Neither is a
+    // reason to drop the Inbox's filters.
+    const hidden = page !== 'inbox' || (!view && ws.decisions.some(t => t.id === focusID))
+    if (hidden && !filtered(ws, page, filters[page]).result.some(t => t.id === focusID)) {
       filters[page] = {...initialFilters(page), status: ''}
     }
   }
@@ -152,6 +156,25 @@ function route(view = history.state) {
   }
 }
 
+function providerNotice() {
+  const inbox = page === 'inbox'
+  const issues = inbox ? gaps(ws) : ws?.shuttle?.issues || []
+  if (!issues.length) return ''
+  const {state} = inbox ? settled(ws.shuttle) : ws.shuttle
+  const actions = '<button data-action="settings">Settings</button><button data-action="retry">Retry</button>'
+  const lead = icon('alert') + 'Shuttle ' + escape(state) + ' · ' + escape(issues[0])
+  return issues.length === 1 ? `<div class="warning">${lead}${actions}</div>` :
+    `<details class="warning"><summary>${lead} · ${issues.length - 1} more</summary>
+      ${issues.slice(1).map(issue => `<p>${escape(issue)}</p>`).join('')}${actions}</details>`
+}
+
+function heldNotice() {
+  const ids = page === 'inbox' && ws ? new Set(strayDrafts(ws).map(draft => draft.ticket)) : new Set()
+  ids.delete(focusID)
+  return ids.size ? `<div class="warning">${icon('alert')}A draft of yours no longer matches a waiting decision. It is held on
+    ${[...ids].map(id => `<a href="${ticketLink(id)}">${escape(id)}</a>`).join(', ')}</div>` : ''
+}
+
 function header() {
   $('#search').disabled = !ws
   $('#new-ticket').disabled = !ws?.projects.length
@@ -165,8 +188,7 @@ function header() {
   $('#notice').innerHTML = [
     error && ws ? `<div class="warning">${icon('alert')}${escape(error.message)} Showing the last successful read.
       <button data-action="retry">Retry</button></div>` : '',
-    ws?.shuttle?.issues.length ? `<div class="warning">${icon('alert')}Shuttle ${escape(ws.shuttle.state)} · ${escape(ws.shuttle.issues[0])}
-      <button data-action="settings">Settings</button><button data-action="retry">Retry</button></div>` : '',
+    providerNotice(), heldNotice(),
     ws && !ws.data.complete ? `<details class="warning"><summary>Partial data · Some tickets could not be read</summary>
       ${(ws.data.diagnostics || []).map(d => `<p>${escape(d)}</p>`).join('')}</details>` : ''
   ].join('')
@@ -185,8 +207,9 @@ async function refresh(force = false) {
     if (current !== refreshing) return
     ws = workspace(data, {
       layout: readLocal('directory', null), selected: readLocal('selected', null), later: readLocal('later', []),
-      scratch: readLocal('scratch', []), groomed: new Set(readLocal('groomed', []))
+      scratch: readLocal('scratch', []), groomed: new Set(readLocal('groomed', [])), decided
     })
+    keepReceipts()
     updated = new Date()
     refreshShuttle()
   } catch (err) {
@@ -200,6 +223,22 @@ async function refresh(force = false) {
       else route(lastData && ws ? viewState() : null)
     }
   }
+}
+
+function keepReceipts() {
+  for (const name of ['later', 'groomed']) {
+    const kept = currentReceipts(ws[name], ws)
+    if (kept.length === ws[name].size) continue
+    ws[name] = new Set(kept)
+    saveLocal(name, kept)
+  }
+  // Marking a ticket ready reviews the revision that made it ready.
+  const ticket = readied && ws.records.get(readied.id)
+  if (ticket?.status === 'ready' && ticket.updated === readied.updated) {
+    ws.groomed.add(decisionKey('grooming', ticket))
+    saveLocal('groomed', [...ws.groomed])
+  }
+  readied = undefined
 }
 
 const catalogs = new WeakMap()
@@ -234,19 +273,30 @@ function attachProviders() {
   ws.notebookProjects = ws.shuttle.host ? readLocal('notebookProjects.' + ws.shuttle.host, {}) : {}
   ws.loom = loom.select(ws.data,ws.projects)
   ws.jobs = jobs(ws)
+  ws.decisions = decide(ws)
+}
+
+// Drafts live outside the page, so a redraw only has to give back the place
+// and the field in use.
+function redraw() {
+  const view = viewState()
+  const field = document.activeElement
+  const choice = ['radio', 'checkbox'].includes(field?.type)
+  const selector = field === $('#query') ? '#query' : field?.name && field.closest('#detail') ?
+    `#detail [name="${CSS.escape(field.name)}"]${choice ? `[value="${CSS.escape(field.value)}"]` : ''}` : ''
+  const range = selector && !choice ? [field.selectionStart, field.selectionEnd] : null
+  render()
+  restoreScroll(view)
+  const next = selector && $(selector)
+  if (!next) return
+  next.focus({preventScroll:true})
+  if (range) next.setSelectionRange(...range)
 }
 
 function redrawProviders(provider) {
   const resourceChanged = resources[page] && !(provider === shuttle && page === 'knowledge')
-  if (resourceChanged || page === 'projects' || (page === 'tickets' && loaded && !dialog.open)) {
-    const view = viewState()
-    const query = document.activeElement === $('#query') ? [$('#query').selectionStart,$('#query').selectionEnd] : null
-    render()
-    restoreScroll(view)
-    if (query && $('#query')) {
-      $('#query').focus({preventScroll:true})
-      $('#query').setSelectionRange(...query)
-    }
+  if (resourceChanged || ['projects', 'inbox'].includes(page) || (page === 'tickets' && loaded && !dialog.open)) {
+    redraw()
   } else {
     ensureJobs()
     header()
@@ -335,7 +385,7 @@ async function ensureJobs() {
   const data = shuttle.data
   const activeOnly = !['runs','projects','sessions','metrics'].includes(page)
   if (!['ready','partial'].includes(data.state) || loadingDetails === data ||
-      !ws.shuttle.runs.some(row => !row.full && !row.detailError && (!activeOnly || row.state === 'active'))) return
+      !ws.shuttle.runs.some(row => !row.full && !row.detailError && (!activeOnly || row.state !== 'over'))) return
   loadingDetails = data
   try {
     await shuttle.details(ws.selection,activeOnly)
@@ -353,7 +403,7 @@ async function ensureJobs() {
 async function refreshShuttle() {
   if (!ws) return
   const graph = ws.data
-  const pending = shuttle.refresh(graph.shuttle_origin)
+  const pending = shuttle.refresh(graph.shuttle_origin, ws.projects)
   const attempted = shuttle.data
   attachProviders()
   try {
@@ -365,11 +415,35 @@ async function refreshShuttle() {
   if (ws?.data !== graph || (attempted !== shuttle.data && shuttle.data.state === 'loading')) return
   attachProviders()
   redrawProviders(shuttle)
+  ensureReports()
+}
+
+// A project selected after a refresh began has not had its reports read.
+async function ensureReports() {
+  const data = shuttle.data
+  if (!['ready','partial'].includes(data.state)) return
+  try {
+    if (!await shuttle.tickets(ws.projects)) return
+  } catch (err) {
+    // The provider has listed any other failure among its issues.
+    if (err.kind === 'unauthenticated') {
+      if (data === shuttle.data) resetConnection(err)
+      return
+    }
+  }
+  if (!ws || data !== shuttle.data) return
+  attachProviders()
+  redrawProviders(shuttle)
+}
+
+function clearDrafts() {
+  clearRunActions()
+  clearReports()
 }
 
 function openSettings() {
   settings(resetConnection, shuttle, (origin, token) => {
-    clearRunActions()
+    clearDrafts()
     shuttle.configure(origin, token)
     refreshShuttle()
   }, ws, (host,mapping) => {
@@ -383,7 +457,8 @@ function openSettings() {
 function resetConnection(reason) {
   loom.select(null,[])
   shuttle.configure()
-  clearRunActions()
+  clearDrafts()
+  decided.clear()
   if (reason) {
     connect('')
     if (dialog.open) dialog.close()
@@ -396,7 +471,7 @@ function resetConnection(reason) {
   connectionID = performance.timeOrigin + performance.now()
   loading = false
   clearChecks()
-  for (const key of ['inbox', 'scratch', ...detailPages]) filters[key] = defaults(key)
+  for (const key of ['scratch', ...detailPages]) filters[key] = defaults(key)
   if (connected()) refresh()
   else render()
 }
@@ -494,7 +569,7 @@ function results() {
     dest.innerHTML = scratchList(ws, all)
     return
   }
-  if (!spec && focusID && !inbox) {
+  if (!spec && focusID) {
     const wanted = ws.records.get(focusID)
     if (!wanted) {
       dest.innerHTML = empty('Ticket unavailable', ws.data.complete ? 'This ticket is missing or has moved.' : 'The current graph is incomplete.',
@@ -503,6 +578,17 @@ function results() {
     }
     if (!ws.selection.has(wanted.project)) {
       dest.innerHTML = outsideSelection(wanted.project)
+      return
+    }
+    if (inbox && !all.some(t => t.id === focusID)) {
+      const filtered = ws.decisions.some(t => t.id === focusID)
+      const held = strayDrafts(ws).some(draft => draft.ticket === focusID)
+      dest.innerHTML = filtered ? empty('Outside your filters', 'This decision is waiting, but the current filters leave it out.',
+        '<button class="secondary" data-action="reset">Reset filters</button>') :
+        empty(shuttleReading(ws) ? 'Reading Shuttle…' : 'No decision waiting', held ? 'Your draft is held on the ticket.' :
+          gaps(ws).length ? 'Shuttle was not read in full, so one may still be waiting.' :
+          shuttleReading(ws) ? 'Job questions and reports are still loading.' : 'This ticket has left your Inbox.',
+        '<a class="secondary" href="#inbox">Back to Inbox</a> <a href="' + ticketLink(wanted.id) + '">Open ticket</a>')
       return
     }
     if (page === 'epics' && wanted.type !== 'epic') {
@@ -517,7 +603,7 @@ function results() {
     }
   }
   const issue = spec?.issue?.(ws) || ws.catalogs[page]?.issue
-  const tabs = spec?.summary ? spec.summary(ws,all,f) : issue ? `<div class="warning">${escape(issue)}</div>` : inbox ? views.inboxTabs(rows,f) : page === 'runs' && !board ?
+  const tabs = spec?.summary ? spec.summary(ws,all,f) : issue ? `<div class="warning">${escape(issue)}</div>` : inbox ? views.inboxTabs(ws,rows,f) : page === 'runs' && !board ?
     `<div class="job-summary">${jobSummary(all)}<span>${all.filter(row => row.attention).length} need attention</span>
       ${!f.ticket && !f.stage && !f.origin && !f.state && !f.query ? `<a href="#metrics?project=${encodeURIComponent(f.project)}">Metrics ${icon('right',14)}</a>` : ''}</div>` : ''
   if (board) {
@@ -533,7 +619,7 @@ function results() {
     dest.innerHTML = tabs + views.noMatches(ws, page)
     return
   }
-  const index = inbox ? 0 : Math.max(0, all.findIndex(t => t.id === selectedID))
+  const index = Math.max(0, all.findIndex(t => t.id === selectedID))
   if (index < start || index >= end) {
     start = Math.floor(index / batch) * batch
     end = start + batch
@@ -541,10 +627,10 @@ function results() {
   const selected = all[index]
   if (selectedID !== selected.id) detailTop = 0
   selectedID = selected.id
-  const details = !inbox && (phone.matches ? Boolean(focusID) : dock !== 'hidden')
+  const details = phone.matches ? Boolean(focusID) : dock !== 'hidden'
   const list = all.slice(start, end)
   dest.innerHTML = tabs + `<div class="workspace ${details ? dock : 'hidden'}">
-    ${spec ? resourceList(ws,spec,list,f,selected.id) : inbox ? views.inbox(ws, list, f) : views.tickets(ws, list, f, selected.id, page)}
+    ${spec ? resourceList(ws,spec,list,f,selected.id) : inbox ? views.inbox(ws, list, f, selected.id, t => draftOf(ws, t)) : views.tickets(ws, list, f, selected.id, page)}
     ${details ? '<article id="detail" class="panel scroll"></article>' : ''}
   </div>`
   const table = $('.list')
@@ -552,7 +638,7 @@ function results() {
     `<button class="more" data-action="previous">Show ${Math.min(batch, start)} previous · ${start} earlier</button>`)
   if (end < all.length) table.insertAdjacentHTML('beforeend',
     `<button class="more" data-action="more">Show ${Math.min(batch, all.length - end)} more · ${all.length - end} remaining</button>`)
-  if (!inbox && index) {
+  if (index) {
     const row = table.querySelector('[aria-current]')
     table.scrollTop = Math.max(0, row.offsetTop - table.clientHeight / 2)
   }
@@ -560,6 +646,7 @@ function results() {
 }
 
 function readDetails(item) {
+  if (page === 'inbox') return readTicket(ws.records.get(item.id), item)
   if (!resources[page]) return readTicket(item)
   reading?.abort()
   reading = new AbortController()
@@ -568,20 +655,59 @@ function readDetails(item) {
   panel.scrollTop = detailTop
 }
 
-async function readTicket(ticket) {
+function decisionServices(item, signal) {
+  return {shuttle, refresh, signal, redraw, tested:recordedTest,
+    drafted() {
+      const label = $('.record[data-id="' + CSS.escape(item.id) + '"] .draft-label')
+      if (label) label.textContent = draftOf(ws, item)
+    },
+    async done(message) {
+      if (item.key) decided.add(item.job?.question_id || item.key)
+      advance(item.id)
+      await refresh(true)
+      toast(error ? message + '. Refresh to see the latest state.' : message)
+    }}
+}
+
+async function readTicket(ticket, decision) {
   reading?.abort()
   const panel = $('#detail')
   panel.dataset.restore = detailTop
   const show = record => {
-    panel.innerHTML = detail(ws, ticket, record, phone.matches)
+    panel.innerHTML = detail(ws, ticket, record, phone.matches, decision && decisionHead(ws, decision))
     const slot = panel.querySelector('.manual-slot')
-    if (slot) testControls(slot, ws, ticket, record, recordedTest)
-    panel.scrollTop = Number(panel.dataset.restore) || 0
+    const restore = () => { panel.scrollTop = Number(panel.dataset.restore) || 0 }
+    // A form on screen, or about to be, shows its own draft. Outside the
+    // Inbox that is the test form.
+    const held = signal => {
+      if (!signal.aborted) heldDrafts(panel.querySelector('.held-slot'), ws, ticket.id, redraw,
+        slot.querySelector('form, :scope > [role=status]') ? decision || {...ticket, kind:'test'} : undefined)
+    }
+    if (slot && decision) {
+      const services = decisionServices(decision, reading.signal)
+      // The report panel shows the wording Shuttle would act on. The question
+      // of a job is in its form.
+      const hide = names => names.forEach(name => panel.querySelector('[data-section="' + name + '"]')?.setAttribute('hidden', ''))
+      if (decision.job) hide(['Question'])
+      services.shown = () => { hide(['Description', 'Acceptance']); restore() }
+      const opening = decisionPanel(slot, ws, decision, record, services)
+      if (!opening) held(services.signal)
+      else opening.catch(err => {
+        if (err.kind === 'unauthenticated') return resetConnection(err)
+        if (!services.signal.aborted) slot.innerHTML = `<div class="warning">This decision could not be shown. ${escape(err.message)}
+          <button type="button" data-action="retry">Refresh</button></div>`
+      }).then(() => held(services.signal))
+    } else if (slot) {
+      testControls(slot, ws, ticket, record, recordedTest, redraw)
+      reportStatus(panel.querySelector('.report-slot'), ws, ticket, decisionServices(ticket, reading.signal))
+      held(reading.signal)
+    }
+    restore()
   }
+  const current = reading = new AbortController()
   // Presentation changes reuse only the current graph's selected object.
   if (loaded?.ticket === ticket) return show(loaded.record)
   loaded = undefined
-  const current = reading = new AbortController()
   show()
   try {
     const record = await request('ticket_show', {id: ticket.id, notes_limit: 0}, current.signal)
@@ -597,15 +723,24 @@ async function readTicket(ticket) {
   }
 }
 
+function select(id) {
+  selectedID = id
+  focusID = focusID ? id : ''
+  history.replaceState(null, '', rowLink(page, focusID))
+  detailTop = 0
+  if ($('#detail')) $('#detail').scrollTop = 0
+}
+
+// A decision about to leave its place in the list hands the selection on.
+function advance(id) {
+  if (!['inbox', 'test'].includes(page) || id !== selectedID) return
+  const list = pageRows().result
+  const index = list.findIndex(t => t.id === id)
+  select((list[index + 1] || list[index - 1])?.id || '')
+}
+
 async function recordedTest(id, transition) {
-  if (page === 'test' && id === selectedID) {
-    const list = filtered(ws, page, filters.test).result
-    const index = list.findIndex(t => t.id === id)
-    selectedID = (list[index + 1] || list[index - 1])?.id || ''
-    focusID = focusID ? selectedID : ''
-    history.replaceState(null, '', rowLink('test', focusID))
-    detailTop = 0
-  }
+  advance(id)
   await refresh()
   const label = {pass: 'Test passed', fail: 'Failure recorded', retest: 'Returned to testing'}[transition]
   toast(error ? label + '. Refresh to see the latest state.' : label)
@@ -628,14 +763,15 @@ function reviewDecision(value) {
   const item = ws.decisions.find(t => t.key === value && t.kind === 'grooming')
   if (!item) return
   const toggle = () => {
-    if (ws.groomed.has(value)) ws.groomed.delete(value)
-    else ws.groomed.add(value)
+    const undo = ws.groomed.delete(value)
+    if (!undo) {
+      advance(item.id)
+      ws.groomed.add(value)
+    }
     saveLocal('groomed', [...ws.groomed])
-    ws = workspace(ws.data, ws)
-    attachProviders()
-    const view = viewState()
-    render()
-    restoreScroll(view)
+    ws.decisions = decide(ws)
+    if (undo && page === 'inbox') select(item.id)
+    redraw()
   }
   toggle()
   toast(item.status === 'backlog' ? 'Kept in backlog' : 'Revision acknowledged', toggle)
@@ -670,10 +806,16 @@ async function moveTicket(id, status) {
 async function markReady(id, control) {
   const t = ws.records.get(id)
   if (!t?.revision || t.status !== 'backlog') return
+  const issue = readyIssue(id)
+  if (issue) return toast(issue)
   control.disabled = true
   try {
-    const result = await request('ticket_edit', {id, precondition: t.revision, status: 'ready'})
-    await savedTicket(result)
+    readied = await request('ticket_edit', {id, precondition: t.revision, status: 'ready'})
+    if (page === 'inbox') {
+      advance(id)
+      await refresh(true)
+      toast(error ? 'Marked ready. Refresh to see the latest state.' : 'Marked ready')
+    } else await savedTicket(readied)
   } catch (err) {
     if (err.kind === 'unauthenticated') return resetConnection(err)
     if (err.kind === 'precondition_conflict') await refresh()
@@ -791,7 +933,7 @@ function selectRow(id, arrow = false) {
   if (row && ($('#detail') || arrow)) {
     $('.ticket-list [aria-current]')?.removeAttribute('aria-current')
     row.setAttribute('aria-current', 'true')
-    if ($('#detail')) readDetails(resources[page] ? pageRows().result.find(item => item.id === id) : ws.records.get(id))
+    if ($('#detail')) readDetails(resources[page] || page === 'inbox' ? pageRows().result.find(item => item.id === id) : ws.records.get(id))
   } else {
     render()
     $('.list').scrollTop = view.listTop
@@ -827,6 +969,7 @@ const projectAction = projectControls(() => ws, layout => {
   saveLocal('directory', layout)
   ws = workspace(ws.data, {...ws, layout})
   attachProviders()
+  ensureReports()
   for (const f of Object.values(filters)) {
     if (f.project && !ws.projects.includes(f.project) && f.project !== 'universal') f.project = ''
   }
@@ -895,12 +1038,13 @@ function handle(action, value, control) {
       changeFilter('sort', value)
       break
     case 'later': {
-      if (ws.later.has(value)) ws.later.delete(value)
-      else ws.later.add(value)
+      if (!ws.later.delete(value)) {
+        advance(ws.decisions.find(t => t.key === value)?.id)
+        ws.later.add(value)
+      }
       saveLocal('later', Array.from(ws.later))
-      ws = workspace(ws.data, ws)
-      attachProviders()
-      results()
+      ws.decisions = decide(ws)
+      redraw()
       break
     }
     case 'previous':
@@ -989,5 +1133,5 @@ window.addEventListener('hashchange', () => route())
 narrow.addEventListener('change', () => updateRail(!narrow.matches))
 phone.addEventListener('change', render)
 updateRail(!narrow.matches)
-for (const key of ['inbox', 'scratch', ...detailPages]) filters[key] = defaults(key)
+for (const key of ['scratch', ...detailPages]) filters[key] = defaults(key)
 route()

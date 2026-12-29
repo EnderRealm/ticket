@@ -209,6 +209,13 @@ host against discovery before forwarding a command. It preserves the
 `Idempotency-Key`, response status and replay indication. An accepted
 queue entry describes the queued work, without predicting its outcome.
 
+For report decisions it reads `tickets?project=<project>`, one project at a
+time, `tickets/<project>/<ticket>` and `tickets/<project>/<ticket>/rework-rounds`.
+It posts to `tickets/<project>/<ticket>/report` and
+`tickets/<project>/<ticket>/correct`, with the reviewed revision as `read_updated`
+in the body. No other ticket route or query is forwarded. Edits and test results
+use the Ticket operations above.
+
 Hosts advertising the `books` capability supply `GET /api/shuttle/books`
 and `GET /api/shuttle/books/<namespace>/<epic>`. Weaver reads documents
 only for the selected epic namespaces, including `_root`, and compares each

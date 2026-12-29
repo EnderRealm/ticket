@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Added
+- Weaver's Inbox joins parked job questions and report proposals to tests and grooming, one decision per ticket in Bobbin's order. Answer jobs, compare a report with its proposal, then keep, rework, correct or promote it. Drafts, filters and Later order survive opening the job or ticket.
+- The Weaver Shuttle adapter forwards the ticket catalog, rework rounds, report moves and corrections.
 - `deploy/launchd` holds the launchd job that runs `tk server` and a watchdog job that starts the server when its job is loaded and has no process, which macOS can otherwise leave so without limit. A job booted out on purpose stays down, and each recovery is logged to `watchdog.log` in the service HOME with the launchd state found. `deploy/launchd/tk-server-job.sh install` and `uninstall` manage both; `docs/rollout-hosted-tk.md` has the steps.
 
 ### Fixed

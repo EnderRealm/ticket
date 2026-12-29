@@ -5,6 +5,12 @@ const invalid = message => Object.assign(new Error(message), {kind:'shuttle_inco
 const id = value => typeof value === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(value)
 const qualified = value => typeof value === 'string' && /^[^/\s]+\/[^/\s]+$/.test(value)
 const validTicket = row => qualified(row?.ticket) && row.ticket.startsWith(row.project + '/')
+const project = /^[a-z0-9][a-z0-9-]*$/
+const states = ['grooming','groomed','rework']
+const validReport = report => states.includes(report.state) && (report.state === 'grooming' || Number.isFinite(Date.parse(report.groomed_at)))
+const validRow = (row, name) => row?.project === name && qualified(row.id) && row.id.startsWith(name + '/') &&
+  Number.isFinite(Date.parse(row.updated)) && (!row.report || (typeof row.report.words === 'string' && validReport(row.report))) &&
+  (row.observer?.kind !== 'finding' || (Array.isArray(row.observer.facts) && validReport(row.observer)))
 
 // Run IDs are host-local. A resumed segment is still the same job. Never
 // match a question from an earlier segment or another ticket by title.
@@ -21,12 +27,22 @@ export function scopeShuttle(data, selection) {
 }
 
 function empty(origin, state) {
-  return {origin, state, capabilities:new Map(), issues:[], runs:[], questions:[], queue:[]}
+  return {origin, state, capabilities:new Map(), issues:[], failed:new Set(), runs:[], questions:[], queue:[], catalog:new Map()}
 }
+
+// A refresh starts from nothing. Until it settles, the previous read of the
+// same connection still says which decisions are waiting.
+export const settled = data => data.state === 'loading' && data.last ? data.last : data
+
+// Whether Shuttle or the adapter answered that nothing was written. After any
+// other failure the outcome is unknown and only the same request may be sent.
+export const refused = err => ['unauthenticated','shuttle_token'].includes(err.kind) ||
+  err.status === 501 || (err.status >= 400 && err.status < 500)
 
 export class Shuttle {
   #token = ''
   #controller
+  #connection = new AbortController()
   #details = new Map()
   data = empty('', 'disabled')
 
@@ -36,6 +52,8 @@ export class Shuttle {
 
   configure(origin = '', token = '') {
     this.#controller?.abort()
+    this.#connection.abort()
+    this.#connection = new AbortController()
     this.#details.clear()
     this.#token = token.trim()
     this.data = empty(origin, origin ? 'disconnected' : 'disabled')
@@ -43,7 +61,10 @@ export class Shuttle {
 
   get connected() { return Boolean(this.#token) }
 
-  async read(path, signal = this.#controller?.signal, host = this.data.host, operation) {
+  // A refresh replaces reads. A write outlives it, so only the end of the
+  // connection cuts one short.
+  async read(path, signal, host = this.data.host, operation) {
+    signal ??= operation ? this.#connection.signal : this.#controller?.signal
     if (!this.connected) throw new Error('Enter a Shuttle token in Settings.')
     const headers = {'X-Weaver-Shuttle-Origin':this.data.origin, 'X-Weaver-Shuttle-Token':this.#token}
     if (host) headers['X-Weaver-Shuttle-Host'] = host
@@ -62,7 +83,7 @@ export class Shuttle {
   async details(selection, activeOnly) {
     const data = this.data
     const pending = data.runs.filter(r => selection.has(r.project) && !r.full && !r.detailError &&
-      (!activeOnly || r.state === 'active'))
+      (!activeOnly || r.state !== 'over'))
     if (!pending.length) return
     const {signal} = this.#controller
     const worker = async () => {
@@ -93,12 +114,38 @@ export class Shuttle {
     await Promise.all(Array.from({length:Math.min(5,pending.length)},worker))
   }
 
-  async refresh(origin) {
+  // Each project is a read of its own, so one that fails leaves the others.
+  // Root and names outside the contract's grammar are never served. Returns
+  // whether there was anything left to read.
+  async tickets(projects) {
+    const {data} = this
+    const names = served(data,'catalog') ? projects.filter(name => project.test(name) && !data.catalog.has(name)) : []
+    const {signal} = this.#controller
+    await Promise.all(names.map(async name => {
+      data.catalog.set(name,[])
+      try {
+        const {tickets} = await this.read('tickets?project=' + name, signal, data.host)
+        if (!Array.isArray(tickets) || !tickets.every(row => validRow(row,name))) throw invalid('Invalid ticket data.')
+        data.catalog.set(name,tickets)
+      } catch (err) {
+        // A refresh ended this read, and may be showing this data meanwhile.
+        if (signal.aborted) return data.catalog.delete(name)
+        data.issues.push('reports in ' + name + ' · ' + err.message)
+        if (data.state === 'ready') data.state = 'partial'
+        if (['shuttle_changed','shuttle_token','unauthenticated'].includes(err.kind)) throw err
+      }
+    }))
+    return names.length > 0
+  }
+
+  async refresh(origin, projects = []) {
     if (!origin || origin !== this.data.origin) this.configure(origin)
     if (!this.connected) return
     this.#controller?.abort()
     const {signal} = this.#controller = new AbortController()
-    const data = this.data = empty(origin,'loading')
+    // Only a completed read is carried forward, never one cut short here.
+    const last = this.data.state === 'loading' ? this.data.last : this.data
+    const data = this.data = {...empty(origin,'loading'), last:last?.host ? last : undefined}
     try {
       const discovery = await this.read('service',signal)
       if (signal.aborted) return
@@ -117,6 +164,7 @@ export class Shuttle {
       const load = async (capability, fn) => {
         if (!served(data,capability)) {
           data.issues.push(unavailable(data,capability))
+          data.failed.add(capability)
           return
         }
         try {
@@ -124,6 +172,7 @@ export class Shuttle {
         } catch (err) {
           if (['shuttle_changed','shuttle_token','unauthenticated'].includes(err.kind)) throw err
           data.issues.push(capability + ' · ' + err.message)
+          data.failed.add(capability)
           if (capability === 'history') data.historyIssue = err.message
         }
       }
@@ -160,11 +209,13 @@ export class Shuttle {
           const {queue} = await read('queue')
           if (!Array.isArray(queue?.entries) || !queue.entries.every(validTicket)) throw invalid('Invalid queue data.')
           data.queue = queue.entries
-        })
+        }),
+        ...(projects.some(name => project.test(name)) ? [load('catalog', () => this.tickets(projects))] : [])
       ])
       if (signal.aborted) return
       data.state = data.issues.length ? 'partial' : 'ready'
       data.updated = new Date()
+      data.last = undefined
     } catch (err) {
       if (signal.aborted) return
       this.#controller.abort()
