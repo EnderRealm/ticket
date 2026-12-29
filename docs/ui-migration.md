@@ -1,8 +1,8 @@
 # Moving to the tk dashboard
 
 The tk dashboard (Weaver, served by `tk server`) is the planned replacement for four interfaces:
-`tk ui`, `loom ui`, Bobbin and NextBoard. **It is not live yet.** Until a row below is confirmed,
-use its "Route today".
+`tk ui`, `loom ui`, Bobbin and NextBoard. **It is released, but no replacement is confirmed yet.**
+Until a row below is confirmed, use its "Route today".
 
 - `tk ui` is gone. [v8.11.0](https://github.com/EnderRealm/ticket/releases/tag/v8.11.0) removed it
   in `ticket/remove-tk-ui-5fb2`. Its jobs moved to the CLI, the MCP tools and Weft.
@@ -35,9 +35,13 @@ The epic `_root/retire-tk-ui-eaa0` covers all four retirements.
 
 A screenshot, a merged change or a ticket in `testing` is not a confirmed replacement.
 
-The dashboard is a **local build** as of 2026-12-25. It has Inbox, Projects and Tickets, and it only
-reads. It cannot create, edit or groom a ticket, record a test or answer a job. It has no Epics,
-Books, Runs, Sessions, Activity or Knowledge page.
+Ticket management is **released** as of v8.16.0 (2026-12-27): search across projects and Root, epics
+with their members, creating and editing a ticket, review of a conflicting edit, and moving a backlog
+ticket to ready. Its live check on the hosted site is still to be recorded on
+`ticket/provide-browser-ticket-46d1`.
+
+The rows below for `loom ui`, Bobbin and NextBoard, except for approving grooming, still describe the
+local build of 2026-12-25. Later releases added pages for them.
 
 ### Evidence, 2026-12-25
 
@@ -61,6 +65,7 @@ tickets, jobs and candidates set aside for testing. Record the build shown in th
 used and the result on the tracking ticket. A failed or skipped check keeps today's route.
 
 "Missing" means the dashboard has no code for it. "Local build" means the code is on `master` only.
+"Released" means it ships in the release named, not that its live check has been performed.
 
 ### CLI routes in hosted mode
 
@@ -81,10 +86,10 @@ commands in the checklist run in both modes.
 
 | Journey and data owner | Route today | Dashboard destination | Live check and pass | Tracked by |
 | --- | --- | --- | --- | --- |
-| Find a ticket across projects (tk) | `tk search --all-projects <query>`, `tk ls --all-projects --status backlog`, `ticket_search` and `ticket_list` with `all_projects=true`, Weft | Tickets and workspace search. Local build. | Search a word used in two projects, open one result and run `tk --project <project> show <id>`. Pass: same qualified ID, status and criteria. | `ticket/provide-browser-ticket-46d1` |
-| Groom across projects: create, edit, set priority, move to ready (tk) | `tk create`, `tk edit`, `ticket_create`, `ticket_edit`, Weft | New ticket and Edit. Missing. | In the browser, create a test ticket in a second project, set its priority and mark it ready. Run `tk --project <project> show <id>`. Then open an edit, change the ticket with `tk edit`, and save. Pass: `tk show` has the ticket in that project with the priority and `ready`. The late save is refused and keeps your text. | `ticket/create-groom-ticket-04c0`, then `ticket/provide-browser-ticket-46d1` |
-| Browse epics, including Root (tk) | `tk --project _root ls -t epic`, `tk ls --all-projects --all --parent <project/id>` | Ticket detail lists members: local build. Epics page: missing. | Select every member's project, then open `_root/retire-tk-ui-eaa0`. Pass: same members and statuses as the `--parent` listing. | `ticket/browse-weaver-epics-896c` |
-| See what waits on a person (tk) | `ticket_inbox` with `all_projects=true`, Weft's Inbox | Inbox. Local build: it lists ticket questions, tests and grooming, with no way to act on them. | Compare with `tk ls --all-projects --status testing`. Pass: each testing ticket in the selected projects appears once. | `ticket/unify-job-answers-a9f2` |
+| Find a ticket across projects (tk) | `tk search --all-projects <query>`, `tk ls --all-projects --status backlog`, `ticket_search` and `ticket_list` with `all_projects=true`, Weft | Tickets and workspace search. Released in v8.16.0. | Search a word used in two projects, open one result and run `tk --project <project> show <id>`. Pass: same qualified ID, status and criteria. | `ticket/provide-browser-ticket-46d1` |
+| Groom across projects: create, edit, set priority, move to ready (tk) | `tk create`, `tk edit`, `ticket_create`, `ticket_edit`, Weft | New ticket, Edit and Mark ready. Released in v8.16.0. | In the browser, create a test ticket in a second project, set its priority and mark it ready. Run `tk --project <project> show <id>`. Then open an edit, change the ticket with `tk edit`, and save. Pass: `tk show` has the ticket in that project with the priority and `ready`. The late save is refused and keeps your text. | `ticket/create-groom-ticket-04c0`, then `ticket/provide-browser-ticket-46d1` |
+| Browse epics, including Root (tk) | `tk --project _root ls -t epic`, `tk ls --all-projects --all --parent <project/id>` | Epics page, and the members listed in ticket detail. Released in v8.16.0. | Select every member's project, then open `_root/retire-tk-ui-eaa0`. Pass: same members and statuses as the `--parent` listing. | `ticket/browse-weaver-epics-896c` |
+| See what waits on a person (tk) | `ticket_inbox` with `all_projects=true`, Weft's Inbox | Inbox. Released in v8.16.0: it lists ticket questions, tests and grooming, and acts on tests and grooming. | Compare with `tk ls --all-projects --status testing`. Pass: each testing ticket in the selected projects appears once. | `ticket/unify-job-answers-a9f2` |
 | Add a note, link, move or delete (tk) | `tk add-note`, `tk link`, `tk move`, `tk delete`. In hosted mode, see [the routes above](#cli-routes-in-hosted-mode). | None planned. The CLI and MCP tools stay, as the epic records. | Add a note to a test ticket and link it to another. Move a third and delete a fourth, neither linked to anything. Run `tk show` after each. Pass: the note and link appear, the moved ticket opens under its new ID and its old one reads `closed`, and the deleted one is not found. In hosted mode the move fails: record the gap. | `_root/retire-tk-ui-eaa0`. For moving in hosted mode: `ticket/give-ticket-moves-a601`. |
 | Start `/work` or capture an idea (the checkout) | `/work <project/id>` or `/brainstorm` in the checkout, or launch in Weft | None planned. Marking a ticket ready does not launch work. | Launch a test ticket from Weft. Pass: one run starts, in that ticket's repository. | Dropped in `ticket/remove-tk-ui-5fb2` |
 
@@ -112,7 +117,7 @@ Weft's Mac and iPhone apps use the same Shuttle host and are the second route fo
 | Record a manual test (tk, through Shuttle) | Bobbin, Weft, `tk pass`, `tk fail --check <n> --note <text>`, `tk retest` | Test and Inbox. Local build shows the steps. Recording a result: missing. | Pass one ticket and fail another, then retry the send. Pass: `tk show` reads `done` and `ready`, with the failed check and note recorded once. | `ticket/handle-manual-ticket-26ed` |
 | UX evidence: compare before and after pictures, mark a spot, fail with it (pictures in Folio, result in tk) | Bobbin. Weft shows the pictures. | Missing, and **no dashboard ticket covers comparing or marking pictures**. The local build does not show a ticket's attachments. | Fail a test from a marked picture on the phone. Pass: another client shows the failed check, the note and the same picture. | `bobbin/verify-bobbin-s-9c07` must link a fix or record a decision |
 | Review a groomed report: keep, rework, promote (Shuttle and tk) | Bobbin, Weft | Inbox. Missing. | Rework one test report with a note and promote another. Pass: the first returns revised, and `tk show` reads `ready` for the second. | `ticket/unify-job-answers-a9f2`, `shuttle/carry-reviewer-instructions-3108`, `shuttle/apply-corrected-grooming-8ba7` |
-| Approve grooming (tk; "reviewed" marks stay on the phone) | Bobbin, Weft, `tk edit <id> --status ready` | Inbox. Local build lists it. Acting on it: missing. | Mark one test ticket ready and keep another. Pass: `tk show` reads `ready` for the first and is unchanged for the second. | `ticket/create-groom-ticket-04c0`, `ticket/unify-job-answers-a9f2` |
+| Approve grooming (tk; "reviewed" marks stay on the phone) | Bobbin, Weft, `tk edit <id> --status ready` | Inbox. Released in v8.16.0: Mark ready and Keep in backlog. | Mark one test ticket ready and keep another. Pass: `tk show` reads `ready` for the first and is unchanged for the second. | `ticket/create-groom-ticket-04c0`, `ticket/unify-job-answers-a9f2` |
 | Report something new with a screenshot (Snag intake on Shuttle, then tk) | Bobbin's **+**, Weft's Report sheet | Missing, and **no dashboard ticket covers screenshot intake**. New ticket is a separate path. | Send one report, then retry it. Pass: one receipt and one backlog ticket. | `bobbin/verify-bobbin-s-9c07` must link a fix or record a decision |
 | Drafts and uncertain sends (Bobbin, on that phone only) | Bobbin | Draft recovery for new answers: missing. Bobbin's own drafts never transfer. | Before leaving Bobbin, send or copy out every draft and retry every item marked "Awaiting receipt". Pass: none remain, and each report appears once in tk. | `ticket/unify-job-answers-a9f2`, `bobbin/verify-bobbin-s-9c07` |
 

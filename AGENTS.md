@@ -51,6 +51,10 @@ result, err := session.CallTool(ctx, &mcp.CallToolParams{
 
 Do not replace the installed `tk` binary for testing — this machine runs MCP servers for other agents. Always use the in-process harness for unit tests.
 
+### Dashboard testing
+
+The `TestHostedWeb*` tests in `cmd/` drive the dashboard in a real headless browser against a hosted server. They look for a Chromium-family browser on `PATH`, in the puppeteer cache and in `/Applications`; `TK_TEST_BROWSER=<executable>` names one. With none they skip, or fail when `CI` is set. The driver is `cmd/browser_test.go`.
+
 ### Live MCP testing
 
 `.mcp.json` provides a disabled dev server pointing to the locally built `./tk` binary:
