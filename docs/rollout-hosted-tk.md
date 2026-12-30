@@ -155,7 +155,7 @@ kill "$(cat "$EVIDENCE/stage.pid")" &&
   rm -rf "${STAGE:?}" "${EVIDENCE:?}/trial"
 ```
 
-Stage 3 runs the same command without `TK_STORE_ROOT`, from the launchd jobs in [`deploy/launchd`](../deploy/launchd). Do not install them yet: installing also starts them. Their server job leaves out `--loom-bin` and `--shuttle-url`; add those to its template, and install again, only once the switch has settled.
+Stage 3 runs the same command without `TK_STORE_ROOT`, from the launchd jobs in [`deploy/launchd`](../deploy/launchd). Do not install them yet: installing also starts them. Their server job points `--shuttle-url` at Shuttle on Studio and `--loom-bin` at `$SVC/bin/loom`, a wrapper that runs loom under the operator's HOME. The server does not start without that wrapper.
 
 **Go back:** stop the staged service. The real store was only read.
 

@@ -148,6 +148,12 @@ func TestServerLaunchdJobs(t *testing.T) {
 	if err := os.Rename(s.clients, filepath.Join(s.service, ".ticket", "server-clients.yaml")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(s.service, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.service, "bin", "loom"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	job := func(verb string) string {
 		t.Helper()

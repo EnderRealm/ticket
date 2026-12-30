@@ -10,6 +10,8 @@
     <string>server</string>
     <string>--listen</string><string>@LISTEN@</string>
     <string>--clients</string><string>@SVC@/.ticket/server-clients.yaml</string>
+    <string>--shuttle-url</string><string>http://studio:7431</string>
+    <string>--loom-bin</string><string>@SVC@/bin/loom</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
