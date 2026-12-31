@@ -410,3 +410,58 @@ test('a return being sent when its ticket changes stays the only one', async () 
   assert.equal(next.error,'Refused')
   assert.equal(returnDraft(key,{...newer}).error,'')
 })
+
+test('with the token refused, a new request reads as not sent and an earlier uncertain one is kept', async t => {
+  formData(t)
+  let answer = () => { throw failure(502,'shuttle_token') }
+  const keys = []
+  const shuttle = new Shuttle(async (path, body, signal, headers) => {
+    if (body) keys.push(headers['Idempotency-Key'])
+    return answer()
+  })
+  const connect = () => shuttle.configure('http://studio.test','token')
+  const refuse = async () => {
+    answer = () => { throw failure(502,'shuttle_token') }
+    await assert.rejects(shuttle.read('runs'),{kind:'shuttle_token'})
+    assert.equal(shuttle.connected,false)
+  }
+  const lose = () => { answer = () => { throw new Error('Could not reach the server') } }
+  const question = {question_id:'q-1', text:'Which one?'}
+  const job = {id:'h-1/r-1', host:'h-1', question_id:'q-1', ticket:'ticket/a', project:'ticket',
+    full:{run_id:'r-1', ticket:'ticket/a', revision:3, question}}
+  const {form, node} = mount([{name:'answer', type:'textarea', value:'The second'}])
+  commandForm(node,{records:new Map()},job,'answer',{shuttle})
+  form.oninput()
+  const submit = () => form.onsubmit({preventDefault() {}})
+  const draft = openDraft(draftKey('h-1',id),{...row(), ...proposal})
+  const move = () => sendMove(shuttle,'h-1',id,draft,'keep')
+
+  connect()
+  await refuse()
+  await submit()
+  assert.equal(await move(),false)
+  assert.equal(answerDraft(job),'Not sent')
+  assert.equal(draft.request,undefined)
+  assert.match(draft.error,/Enter a Shuttle token/)
+  assert.deepEqual(keys,[])
+
+  // These left the page, so they may have been written.
+  connect()
+  lose()
+  await submit()
+  await move()
+  const [answered, moved] = keys
+  await refuse()
+  await submit()
+  await move()
+  assert.equal(answerDraft(job),'Not confirmed')
+  assert.equal(draft.request?.key,moved)
+  // Nor does Shuttle refusing the retry say anything of the first attempt.
+  connect()
+  await submit()
+  connect()
+  await move()
+  assert.equal(answerDraft(job),'Not confirmed')
+  assert.deepEqual(keys,[answered,moved,answered,moved])
+  assert.equal(draft.request?.key,moved)
+})

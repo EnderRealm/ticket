@@ -109,6 +109,7 @@ function confirmed(row, id, action) {
 // One request at a time per draft. Its key and body stay until Shuttle gives a
 // definite answer, so a retry after a lost response cannot act twice.
 export async function sendMove(shuttle, host, id, draft, action) {
+  const retried = Boolean(draft.request)
   const request = draft.request ??= {action, key:crypto.randomUUID(), body:moveBody(draft,action)}
   draft.busy = true
   draft.error = ''
@@ -119,7 +120,7 @@ export async function sendMove(shuttle, host, id, draft, action) {
     return true
   } catch (err) {
     draft.error = err.message
-    if (refused(err)) {
+    if (refused(err,retried)) {
       delete draft.request
       draft.stale = stale.includes(err.kind)
     }

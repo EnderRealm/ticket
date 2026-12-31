@@ -148,7 +148,8 @@ export function commandForm(node, ws, row, action, services) {
     event.preventDefault()
     if (pending.get(key)?.busy) return
     if (shuttle.data.host && shuttle.data.host !== row.host) return show('The connected host changed. Refresh to see its jobs.')
-    if (!pending.has(key)) {
+    const retried = pending.has(key)
+    if (!retried) {
       const draft = new FormData(form)
       try {
         pending.set(key,{draft, key:crypto.randomUUID(), body:commandBody(row,action,draft)})
@@ -172,7 +173,7 @@ export function commandForm(node, ws, row, action, services) {
       pending.delete(key)
       drafts.delete(key)
     } catch (err) {
-      const stale = refused(err)
+      const stale = refused(err,retried)
       if (stale) {
         pending.delete(key)
         if (drafts.has(key)) drafts.get(key).error = err.message

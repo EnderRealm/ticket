@@ -15,11 +15,21 @@ import (
 //go:embed web/*.html web/*.css web/*.js
 var webAssets embed.FS
 
+// webPolicy keeps text Weaver shows from running as script, which could take
+// the tokens the browser saves. Views set inline style attributes.
+const webPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; " +
+	"object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+
 func registerWeb(mux *http.ServeMux) {
+	assets := http.FileServerFS(webAssets)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", webPolicy)
 		http.ServeFileFS(w, r, webAssets, "web/index.html")
 	})
-	mux.Handle("GET /web/{asset}", http.FileServerFS(webAssets))
+	mux.HandleFunc("GET /web/{asset}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", webPolicy)
+		assets.ServeHTTP(w, r)
+	})
 }
 
 type dashboardJSON struct {

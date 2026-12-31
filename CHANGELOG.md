@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+- Weaver stays signed in across reloads and new tabs. The browser saves the Ticket and Shuttle tokens once each works. Disconnect removes both, Disconnect Shuttle removes Shuttle's, and a token that is refused is removed and asked for again. The Shuttle token is kept with the Shuttle origin it was entered for and dropped when the server names another.
+- `tk server` sends a Content-Security-Policy with Weaver's page and assets, so markup in the text Weaver shows cannot run as script.
+
 ### Fixed
 - `tk verify` and `ticket_verify` run a command once per verification when several acceptance criteria name it, and each of those criteria reports that run's status, exit code and output. Before, the command ran again for every criterion, so five criteria naming a 7-minute suite took 35 minutes. Commands count as the same when they parse to the same argv, and the next verification runs them again.
 

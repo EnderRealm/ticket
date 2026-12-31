@@ -36,18 +36,27 @@ export const settled = data => data.state === 'loading' && data.last ? data.last
 
 // Whether Shuttle or the adapter answered that nothing was written. After any
 // other failure the outcome is unknown and only the same request may be sent.
-export const refused = err => ['unauthenticated','shuttle_token'].includes(err.kind) ||
-  err.status === 501 || (err.status >= 400 && err.status < 500)
+// A missing or refused token says that of this attempt alone, not of an
+// uncertain one it retries.
+export const refused = (err, retried) => err.kind === 'shuttle_token' ? !retried :
+  err.kind === 'unauthenticated' || err.status === 501 || (err.status >= 400 && err.status < 500)
 
 export class Shuttle {
   #token = ''
+  // Entered here and not yet accepted, as for the Ticket token.
+  #entered = false
+  #saved
+  #onRefused
   #controller
   #connection = new AbortController()
   #details = new Map()
   data = empty('', 'disabled')
 
-  constructor(request) {
+  // saved keeps the token with the origin it was entered for.
+  constructor(request, saved = {read() {}, write() {}, drop() {}}, onRefused = () => {}) {
     this.request = request
+    this.#saved = saved
+    this.#onRefused = onRefused
   }
 
   configure(origin = '', token = '') {
@@ -56,7 +65,30 @@ export class Shuttle {
     this.#connection = new AbortController()
     this.#details.clear()
     this.#token = token.trim()
+    this.#entered = this.connected
+    if (origin && !this.connected) this.#restore(origin)
     this.data = empty(origin, origin ? 'disconnected' : 'disabled')
+  }
+
+  #restore(origin) {
+    const saved = this.#saved.read()
+    if (saved?.origin === origin) this.#token = saved.token
+    else if (saved) this.#saved.drop()
+  }
+
+  get remembered() { return Boolean(this.#saved.read()) }
+
+  forget() { this.#saved.drop() }
+
+  // Any read or action can be the one that learns the token no longer works.
+  // What was read before stays on screen until the next refresh.
+  #refuse(token, message) {
+    if (this.#saved.read()?.token === token) this.#saved.drop()
+    if (token !== this.#token) return
+    this.#token = ''
+    this.#entered = false
+    this.data.refused = message
+    this.#onRefused()
   }
 
   get connected() { return Boolean(this.#token) }
@@ -65,14 +97,25 @@ export class Shuttle {
   // connection cuts one short.
   async read(path, signal, host = this.data.host, operation) {
     signal ??= operation ? this.#connection.signal : this.#controller?.signal
-    if (!this.connected) throw new Error('Enter a Shuttle token in Settings.')
-    const headers = {'X-Weaver-Shuttle-Origin':this.data.origin, 'X-Weaver-Shuttle-Token':this.#token}
+    if (!this.connected) throw Object.assign(new Error('Enter a Shuttle token in Settings.'), {kind:'shuttle_token'})
+    const token = this.#token, connection = this.#connection, {origin} = this.data
+    const headers = {'X-Weaver-Shuttle-Origin':origin, 'X-Weaver-Shuttle-Token':token}
     if (host) headers['X-Weaver-Shuttle-Host'] = host
     if (operation) headers['Idempotency-Key'] = operation.key
     const body = operation && {contract_version:version, ...operation.body}
-    const result = await this.request('shuttle/' + path, body, signal, headers)
+    let result
+    try {
+      result = await this.request('shuttle/' + path, body, signal, headers)
+    } catch (err) {
+      if (err.kind === 'shuttle_token') this.#refuse(token,err.message)
+      throw err
+    }
     if (result?.contract_version !== version || !id(result.host_id) ||
         !Number.isSafeInteger(result.as_of) || result.as_of < 0) throw invalid('Expected a Shuttle v2 response.')
+    if (this.#entered && connection === this.#connection) {
+      this.#entered = false
+      this.#saved.write({origin,token})
+    }
     if (host && result.host_id !== host) throw Object.assign(new Error('Shuttle changed host. Refresh to reconnect.'), {kind:'shuttle_changed'})
     return result
   }
@@ -140,7 +183,11 @@ export class Shuttle {
 
   async refresh(origin, projects = []) {
     if (!origin || origin !== this.data.origin) this.configure(origin)
-    if (!this.connected) return
+    if (!this.connected) {
+      const {refused} = this.data
+      if (refused) this.data = {...empty(origin,'refused'), issues:[refused]}
+      return
+    }
     this.#controller?.abort()
     const {signal} = this.#controller = new AbortController()
     // Only a completed read is carried forward, never one cut short here.
@@ -234,7 +281,7 @@ export function shuttleSettings(shuttle) {
   if (!data.origin) return ''
   const capabilities = [...data.capabilities.values()].map(c =>
     `<li>${escape(c.id)} · ${c.state === 'served' ? 'Available' : escape(c.reason || 'Unavailable')}</li>`).join('')
-  return `<fieldset id="shuttle-connection"><legend>Shuttle · ${escape(data.state)}</legend>
+  return `<fieldset id="shuttle-connection"><legend>Shuttle · ${escape(data.refused ? 'refused' : data.state)}</legend>
     <p>${escape(data.origin)}</p>
     ${data.host ? `<p>${escape(data.name)} · ${escape(data.host)} · ${escape(data.build)}</p>` : ''}
     ${data.updated ? `<p>Read ${stamp(data.updated)} · sequence ${data.asOf}</p>` : ''}
@@ -242,7 +289,7 @@ export function shuttleSettings(shuttle) {
     ${capabilities ? `<details><summary>Capabilities</summary><ul>${capabilities}</ul></details>` : ''}
     <label>Shuttle token<input type="password" id="shuttle-token" autocomplete="off" spellcheck="false"
       placeholder="${shuttle.connected ? 'Leave blank to keep the Shuttle token' : 'Separate from your Ticket token'}"></label>
-    <p>Kept in this tab until you reload or disconnect.</p>
+    <p>Saved in this browser for this Shuttle address. Disconnect Shuttle removes it, and so does Disconnect.</p>
     ${shuttle.connected ? '<button type="button" id="forget-shuttle">Disconnect Shuttle</button>' : ''}
   </fieldset>`
 }

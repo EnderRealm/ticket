@@ -1,7 +1,7 @@
 import {activity} from './activity.js'
 import {boardSelector, kanban, moveIssue} from './board.js'
 import {books} from './books.js'
-import {connect, connected, readLocal, request, saveLocal, server} from './client.js'
+import {connect, connected, readLocal, request, saveLocal, server, stored} from './client.js'
 import {currentReceipts, decide, decisionKey, gaps, reading as shuttleReading} from './decisions.js'
 import {editTicket} from './editor.js'
 import {icon, mark} from './icons.js'
@@ -27,7 +27,10 @@ import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, row
 import * as views from './views.js'
 
 const loom = new Loom(request)
-const shuttle = new Shuttle(request)
+const shuttle = new Shuttle(request, stored('shuttleToken'), () => {
+  attachProviders()
+  header()
+})
 const content = $('#page')
 const dialog = $('dialog')
 const narrow = matchMedia('(max-width: 1000px)')
@@ -158,9 +161,9 @@ function route(view = history.state) {
 
 function providerNotice() {
   const inbox = page === 'inbox'
-  const issues = inbox ? gaps(ws) : ws?.shuttle?.issues || []
+  const issues = [ws?.shuttle?.refused, ...(inbox ? gaps(ws) : ws?.shuttle?.issues || [])].filter(Boolean)
   if (!issues.length) return ''
-  const {state} = inbox ? settled(ws.shuttle) : ws.shuttle
+  const state = ws.shuttle.refused ? 'refused' : (inbox ? settled(ws.shuttle) : ws.shuttle).state
   const actions = '<button data-action="settings">Settings</button><button data-action="retry">Retry</button>'
   const lead = icon('alert') + 'Shuttle ' + escape(state) + ' · ' + escape(issues[0])
   return issues.length === 1 ? `<div class="warning">${lead}${actions}</div>` :
@@ -487,7 +490,7 @@ function disconnected() {
     ${error ? `<p class="warning" role="alert">${escape(error.message)}</p>` : ''}
     <label for="access-token">Token</label>
     <input id="access-token" type="password" autocomplete="off" required placeholder="Paste your Ticket token">
-    <p>The token stays in this tab until you reload or disconnect.</p>
+    <p>The token is saved in this browser for this server. Disconnect in Settings removes it.</p>
     <div class="actions"><button type="button" data-action="settings">${icon('settings')}Settings</button>
       <button class="primary" type="submit">Connect ${icon('right', 14)}</button></div>
   </form>`
@@ -1133,5 +1136,5 @@ window.addEventListener('hashchange', () => route())
 narrow.addEventListener('change', () => updateRail(!narrow.matches))
 phone.addEventListener('change', render)
 updateRail(!narrow.matches)
-for (const key of ['scratch', ...detailPages]) filters[key] = defaults(key)
+resetConnection()
 route()

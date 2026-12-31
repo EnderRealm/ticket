@@ -8,7 +8,11 @@ The implementation epic is `ticket/build-weaver-unified-e6dc`. This document des
 
 The W and Weaver wordmark return to Inbox. The header stays visible and holds workspace search (`/`), the running tk version, last successful refresh, Settings and New ticket. The timestamp describes the data on screen. During a failed refresh it stays at its previous value. Show partial reads with their diagnostics, connection loss with a retry, an expired credential with a way to reconnect, and a true empty result with its applicable action.
 
-Settings lives only in the header. Preview Light or Dark and revert on dismissal. Remember the saved appearance and server URL in this browser. Default to the origin serving the app. The token lives in this tab’s memory and clears on reload or a change of server. Reuse the service’s caller policy. Changing servers also changes the scope of local preferences and clears the previous records.
+Settings lives only in the header. Preview Light or Dark and revert on dismissal. Remember the saved appearance and server URL in this browser. Default to the origin serving the app. Save each token in localStorage under Weaver’s own origin when it first works, and reconnect from it on load. Keep the Shuttle token with the Shuttle origin it was entered for, and drop it before any request when the server names another. Disconnect removes both, and Disconnect Shuttle removes Shuttle’s. A 401 removes the Ticket token and a refusal by Shuttle removes Shuttle’s. A failed read, a timeout and a change of server remove neither. Text beside each token field says where it is kept and how to remove it. Anyone using the unlocked browser profile can read the saved tokens.
+
+The server sends a Content-Security-Policy with the page and its assets, so markup that gets past an escape cannot run as script and take the tokens. Keep scripts in files under `/web/`, attach handlers in code and load nothing from another origin. Inline style attributes are allowed.
+
+Reuse the service’s caller policy. Changing servers also changes the scope of local preferences and clears the previous records.
 
 The rail groups Inbox, Projects, Activity and Scratch pad above Planning (Tickets, Epics, Books), Execution (Runs, Sessions), Quality (Test, Observers, Knowledge) and Operations (Metrics). Kanban belongs to Tickets and Board to Runs. The Projects heading in the rail includes manage and find controls. Reserve plus signs for creation. A compact rail expands when space is tight.
 

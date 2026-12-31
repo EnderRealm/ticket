@@ -65,6 +65,8 @@ type hostedFixture struct {
 	// What the next start reports as the machine's sync and journal loops; nil
 	// is a server that runs none.
 	maintenance func() (func() server.MaintenanceStatus, error)
+	// The options the next start serves with.
+	options []server.Option
 }
 
 // tkRun is one CLI process's outcome.
@@ -142,7 +144,7 @@ func (f *hostedFixture) start(addr string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	live := ticket.NewLive(ticket.NewMultiStore(filepath.Join(f.root, "tickets")))
-	go func() { done <- server.Serve(ctx, live, f.root, f.clients, ln, f.maintenance, "test") }()
+	go func() { done <- server.Serve(ctx, live, f.root, f.clients, ln, f.maintenance, "test", f.options...) }()
 	f.stop = func() {
 		cancel()
 		<-done

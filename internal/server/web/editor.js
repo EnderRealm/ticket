@@ -180,7 +180,7 @@ export function editTicket(ws, record, project, saved) {
     draft.deps = [...deps].sort().join(', ')
     draft.tags = draft.tags.split(',').map(t => t.trim()).filter(Boolean).join(', ')
     const token = form.querySelector('[type=password]')
-    if (token?.value) { connect(token.value); token.remove() }
+    if (token?.value) { connect(token.value); token.parentElement.remove() }
     message('')
     const busy = form.querySelector('.editor-fields')
     submit.disabled = busy.disabled = true
@@ -202,7 +202,8 @@ export function editTicket(ws, record, project, saved) {
       }
       message(err.message)
       if (err.kind === 'unauthenticated' && !form.querySelector('[type=password]')) {
-        warning.insertAdjacentHTML('afterend', '<input type="password" autocomplete="off" aria-label="Reconnection token" placeholder="New Ticket token">')
+        warning.insertAdjacentHTML('afterend', `<div><input type="password" autocomplete="off" aria-label="Reconnection token" placeholder="New Ticket token">
+          <p>The token is saved in this browser for this server. Disconnect in Settings removes it.</p></div>`)
       }
       if (!record && !err.kind && draft.title.trim()) {
         warning.textContent += ' Delivery is uncertain. Check for an existing ticket before submitting again.'

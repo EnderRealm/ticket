@@ -129,6 +129,16 @@ func newBrowser(t *testing.T) *browser {
 	})
 
 	b := &browser{t: t, in: in, out: bufio.NewReader(out), outFile: out, stderr: stderr.Name()}
+	b.tab()
+	return b
+}
+
+// tab opens another tab of the same browser profile and drives it from now
+// on. It returns what goes back to the tab in use before.
+func (b *browser) tab() (back func()) {
+	b.t.Helper()
+	before := b.session
+	b.session = ""
 	var target struct {
 		TargetID string `json:"targetId"`
 	}
@@ -140,7 +150,7 @@ func newBrowser(t *testing.T) *browser {
 	b.session = attached.SessionID
 	b.call("Runtime.enable", nil, nil)
 	b.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 1400, "height": 1000, "deviceScaleFactor": 1, "mobile": false}, nil)
-	return b
+	return func() { b.session = before }
 }
 
 // call sends one DevTools command and decodes its result into out. An error
@@ -253,6 +263,19 @@ func (b *browser) open(url string) {
 	b.t.Helper()
 	b.call("Page.navigate", map[string]any{"url": "about:blank"}, nil)
 	b.call("Page.navigate", map[string]any{"url": url}, nil)
+}
+
+// reload loads the same address again, as the browser's own button does.
+func (b *browser) reload() {
+	b.t.Helper()
+	var set bool
+	b.eval("window.beforeReload = true", &set)
+	b.call("Page.reload", nil, nil)
+	b.until("the page to reload", func() bool {
+		var loaded bool
+		b.eval("!window.beforeReload && document.readyState === 'complete'", &loaded)
+		return loaded
+	})
 }
 
 // text is what the visible elements matching selector read, or "" for none.

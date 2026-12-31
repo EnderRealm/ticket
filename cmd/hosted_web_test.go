@@ -17,13 +17,24 @@ import (
 // real browser and use it as an operator does, beside the CLI and MCP clients
 // of the same server.
 
-// connect opens the dashboard and gives it token.
+// connect opens the dashboard and gives it token, in place of any it saved.
 func (b *browser) connect(url, token string) {
 	b.t.Helper()
 	b.open(url + "/")
+	b.until("the dashboard to load", func() bool { return b.text("#connect")+b.text("#stamp") != "" })
+	if b.text("#connect") == "" {
+		b.disconnect()
+	}
 	b.fill("#access-token", token)
 	b.click("#connect button[type=submit]", "Connect")
 	b.shows("#stamp", "tk test")
+}
+
+func (b *browser) disconnect() {
+	b.t.Helper()
+	b.click("#settings", "")
+	b.click("#disconnect", "")
+	b.shows("#connect", "Connect to Ticket")
 }
 
 // visit follows the navigation link to a page and waits for the page to be

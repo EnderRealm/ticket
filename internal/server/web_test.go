@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +21,20 @@ func TestWeaverShell(t *testing.T) {
 		}
 		if path == "/" && !bytes.Contains(body, []byte("Inbox · Weaver")) {
 			t.Errorf("unexpected index: %s", body)
+		}
+	}
+	for _, path := range []string{"/", "/web/app.js", "/web/style.css"} {
+		resp, err := http.Get(srv.url + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		policy := strings.Split(resp.Header.Get("Content-Security-Policy"), "; ")
+		for _, want := range []string{"default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "connect-src 'self'",
+			"object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'"} {
+			if !slices.Contains(policy, want) {
+				t.Errorf("GET %s: policy %q lacks %s", path, policy, want)
+			}
 		}
 	}
 	for path, want := range map[string]int{

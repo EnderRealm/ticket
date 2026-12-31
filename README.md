@@ -737,8 +737,12 @@ Other tools (`ticket_show`, `ticket_edit`, etc.) accept namespaced IDs directly 
 #### The graph service (`tk server`)
 
 Open `/` on the running service to use [Weaver](docs/weaver/README.md). Enter
-a configured client token. The browser keeps the token in memory until you disconnect or
-reload. Changing the server URL opens Weaver at that origin and asks for its own token.
+a configured client token. Once it works, the browser saves it in localStorage for this
+server, so a reload or a new tab opens signed in. **Disconnect** in Settings removes it and
+any saved Shuttle token, and a token the server refuses is removed too. A tab already open
+elsewhere keeps working until it reloads. Anyone using the unlocked browser profile can read
+the saved tokens. Changing the server URL opens Weaver at that origin, which asks for its own
+token. The tokens saved for this server stay for your return.
 The app ships in the binary and needs no separate frontend server or build step.
 
 Inbox lists job questions, tests, report proposals and grooming decisions, one per ticket.
@@ -783,7 +787,10 @@ adopt the displayed order for matching entries. Removal offers Undo.
 Enable Shuttle only on a Ticket server that should offer it, by adding
 `--shuttle-url https://shuttle.example` to `tk server`. The value is the
 Shuttle HTTP(S) origin without a path. Connect to Ticket first, then open
-Settings to enter a separate Shuttle bearer token. It stays in the tab.
+Settings to enter a separate Shuttle bearer token. Once it works, the browser
+saves it with that Shuttle origin. It is removed by **Disconnect Shuttle** or
+**Disconnect**, when Shuttle refuses it, and when the server names another
+Shuttle origin.
 Settings reports the host, version, capabilities, last read and any partial
 results. Refresh reloads discovery and the paginated history, questions and
 queue. Disconnect Shuttle to keep using Ticket alone.
