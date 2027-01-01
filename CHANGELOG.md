@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [8.18.0] - 2026-12-31
 
 ### Added
 - Weaver stays signed in across reloads and new tabs. The browser saves the Ticket and Shuttle tokens once each works. Disconnect removes both, Disconnect Shuttle removes Shuttle's, and a token that is refused is removed and asked for again. The Shuttle token is kept with the Shuttle origin it was entered for and dropped when the server names another.
