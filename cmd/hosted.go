@@ -74,6 +74,16 @@ type apiClient struct {
 	http   *http.Client
 }
 
+// unpooled sends each request on a connection of its own. tk serve outlives
+// the server it talks to, and a request written to a kept-alive connection a
+// stopped server has closed fails with EOF, which net/http does not replay for
+// a POST and which does not say whether the server ran it.
+var unpooled = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DisableKeepAlives = true
+	return t
+}()
+
 // bearer sends a token on every request of an MCP session to a tk server, in
 // the Authorization header alone, as apiClient does. A JSON answer is read
 // whole here: the SDK's client ends the session when a body it is reading is
@@ -85,7 +95,7 @@ type bearer struct {
 func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", "Bearer "+b.token)
-	resp, err := http.DefaultTransport.RoundTrip(r)
+	resp, err := unpooled.RoundTrip(r)
 	if err != nil || resp.Header.Get("Content-Type") != "application/json" {
 		return resp, err
 	}

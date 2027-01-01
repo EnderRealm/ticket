@@ -89,6 +89,7 @@ func init() {
 // there when the server has lost it. ticket_verify runs here, in this
 // machine's checkout. It holds no store and starts no sync or journal watch.
 func serveHosted(ctx context.Context) error {
+	hosted.http.Transport = unpooled
 	namespaces, err := hosted.namespaces()
 	if err != nil {
 		return err

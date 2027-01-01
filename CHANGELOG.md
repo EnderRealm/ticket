@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- In hosted mode, `tk serve` no longer fails the first tool call after a tk server restart with `EOF`. It sent the call on a kept-alive connection the stopped server had closed; each request now goes on a connection of its own. A call the server may have run is still reported as an error and never sent again.
+
 ## [8.19.0] - 2027-01-01
 
 ### Changed

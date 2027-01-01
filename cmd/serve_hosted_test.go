@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -490,6 +491,82 @@ func TestHostedAdapterReconnects(t *testing.T) {
 	}
 }
 
+// A connection the stopped server closed costs the adapter no call. The client
+// of one can write its request before it learns of the close and then reads
+// EOF, which net/http does not replay for a POST. The front server makes every
+// connection older than the last restart one of those.
+func TestHostedAdapterStaleConnection(t *testing.T) {
+	f := newHostedFixture(t)
+	f.seed("alpha", &ticket.Ticket{ID: "alpha-k001", Title: "Read on a live connection", Body: "\n## Acceptance Criteria\n\n- It runs.\n  verify: true\n"})
+	target, err := url.Parse(f.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restarts atomic.Int64
+	type openedKey struct{}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	// The proxy's own connections to the server must not go stale.
+	proxy.Transport = &http.Transport{DisableKeepAlives: true}
+	front := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(openedKey{}).(int64) == restarts.Load() {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		closeUnanswered(t, w, r)
+	}))
+	front.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+		return context.WithValue(ctx, openedKey{}, restarts.Load())
+	}
+	front.Start()
+	t.Cleanup(front.Close)
+	main := checkout(t, "alice alpha")
+	backend := f.url
+	f.url = front.URL
+	home := f.client("alice-token", map[string]string{"alpha": main}, project.Config{})
+	f.url = backend
+	adapter, stderr := adapterSession(t, home, main)
+	restart := func() {
+		t.Helper()
+		f.restart()
+		restarts.Add(1)
+	}
+
+	restart()
+	var shown struct {
+		ID string `json:"id"`
+	}
+	toolObject(t, adapter, "ticket_show", map[string]any{"id": "alpha-k001"}, &shown)
+	if shown.ID != "alpha/alpha-k001" {
+		t.Errorf("ticket_show after a restart: id %q", shown.ID)
+	}
+
+	restart()
+	toolResultOK(t, adapter, "ticket_add_note", map[string]any{"id": "alpha-k001", "text": "after a restart"})
+	if n := f.noteCount("alpha", "alpha-k001", "after a restart"); n != 1 {
+		t.Errorf("the note sent once after a restart is on the ticket %d times", n)
+	}
+
+	restart()
+	var report ticket.VerifyReport
+	toolObject(t, adapter, "ticket_verify", map[string]any{"id": "alpha-k001"}, &report)
+	if !report.OK || report.RecordError != "" {
+		t.Errorf("ticket_verify after a restart: %+v\n%s", report, stderr)
+	}
+}
+
+// closeUnanswered closes a request's connection with no answer, which its
+// client reads as EOF. The body is read first: closing with it unread resets
+// the connection instead.
+func closeUnanswered(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	io.Copy(io.Discard, r.Body)
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		t.Errorf("hijack: %v", err)
+		return
+	}
+	conn.Close()
+}
+
 // A call the server ran whose session is lost under it is an error, never a
 // second application, and the calls after it get a new session.
 func TestHostedAdapterUnknownOutcome(t *testing.T) {
@@ -500,8 +577,9 @@ func TestHostedAdapterUnknownOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	// In front of the server: the "held" note's answer waits for release, the
-	// "refused" note is answered 404 once and never reaches the server, and
-	// the "broken" note runs and is answered 500.
+	// "refused" note is answered 404 once and never reaches the server, the
+	// "broken" note runs and is answered 500, and the "dropped" note runs and
+	// its connection is closed with no answer.
 	var refused atomic.Bool
 	ran, release := make(chan struct{}), make(chan struct{})
 	proxy := httputil.NewSingleHostReverseProxy(target)
@@ -521,6 +599,9 @@ func TestHostedAdapterUnknownOutcome(t *testing.T) {
 		case bytes.Contains(body, []byte("broken note")):
 			proxy.ServeHTTP(httptest.NewRecorder(), r)
 			http.Error(w, "broken", http.StatusInternalServerError)
+		case bytes.Contains(body, []byte("dropped note")):
+			proxy.ServeHTTP(httptest.NewRecorder(), r)
+			closeUnanswered(t, w, r)
 		default:
 			proxy.ServeHTTP(w, r)
 		}
@@ -550,10 +631,15 @@ func TestHostedAdapterUnknownOutcome(t *testing.T) {
 	if err := note("broken note"); err == nil {
 		t.Error("the note answered 500 was answered as a result")
 	}
+	if err := note("dropped note"); err == nil {
+		t.Error("the note whose connection was closed unanswered was answered as a result")
+	} else if !strings.Contains(err.Error(), "EOF") {
+		t.Errorf("the note whose connection was closed unanswered: %v, want EOF", err)
+	}
 	if err := note("last note"); err != nil {
 		t.Errorf("the note after the lost sessions: %v", err)
 	}
-	for _, text := range []string{"held note", "refused note", "broken note", "last note"} {
+	for _, text := range []string{"held note", "refused note", "broken note", "dropped note", "last note"} {
 		if n := f.noteCount("alpha", "alpha-u001", text); n != 1 {
 			t.Errorf("the %s is on the ticket %d times", text, n)
 		}
