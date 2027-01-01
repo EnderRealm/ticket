@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -456,6 +457,224 @@ func TestHostedWebUnavailable(t *testing.T) {
 	b.gone("#notice")
 	b.shows("#detail h2", "Third title")
 	wantNoText(t, "the detail after reconnecting", b.reads("alpha/saved-c001"), "First title", "Second title", "Typed while away")
+}
+
+// A refresh that finishes redraws the page behind an open dialog and leaves the
+// dialog and what was typed in it alone.
+func TestHostedWebRefreshKeepsDialog(t *testing.T) {
+	f := newHostedFixture(t)
+	f.seed("alpha", &ticket.Ticket{ID: "plan-e001", Title: "First title", Type: ticket.TypeEpic, Status: ticket.StatusBacklog})
+	f.seed("alpha", &ticket.Ticket{ID: "idea-c002", Title: "An idea", Status: ticket.StatusBacklog, Body: "\n## Acceptance Criteria\n\n- It works.\n"})
+	loom := filepath.Join(t.TempDir(), "loom")
+	if err := os.WriteFile(loom, []byte(`#!/bin/sh
+case "$1 $2" in
+"knowledge list") echo '{"state":"empty","complete":true,"items":[]}' ;;
+*) echo '{"state":"ok","sessions":[{"agent":"claude","session_id":"s-1","project":"alpha","title":"Session of the plan"}]}' ;;
+esac
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shuttle := newShuttle(t, map[string]string{
+		"/v2/observers":                     `"observers":[{"id":"ops/nightly","domain":"ops","observer":"nightly"}]`,
+		"/v2/observers/ops/nightly/entries": `"observer":"ops/nightly","revision":1,"entries":[{"kind":"question","id":"ops/nightly/quiet","question":"Is it quiet?","state":"open"}]`,
+	})
+	f.options = []server.Option{server.WithShuttle(shuttle.URL), server.WithLoom(loom)}
+	f.restart()
+	front := newFront(t, f)
+	b := newBrowser(t)
+	dir, bob := t.TempDir(), f.client("bob-token", nil, project.Config{})
+	const (
+		id        = "alpha/plan-e001"
+		dashboard = "/api/dashboard"
+		edit      = `#detail button[aria-label="Edit ticket"]`
+		title     = "#editor [name=title]"
+	)
+	retitle := func(to string) {
+		t.Helper()
+		ok(t, bob, dir, "--project", "alpha", "edit", "plan-e001", "--title", to)
+	}
+	keeps := func(field, want string) {
+		t.Helper()
+		if got := b.value(field); got != want {
+			t.Fatalf("the refresh left %q in %s, want %q", got, field, want)
+		}
+	}
+	// closed waits for the dialog to go, and for the event that says so, which
+	// comes with the next frame and would reach the next dialog's listeners.
+	closed := func() {
+		t.Helper()
+		b.gone("dialog")
+		var framed bool
+		b.eval("new Promise(resolve => requestAnimationFrame(() => resolve(true)))", &framed)
+	}
+	// settled waits for Shuttle's answer to the last refresh. The notice it
+	// brings moves the list down, from under a click.
+	settled := func() {
+		t.Helper()
+		b.shows("#notice", "Shuttle partial")
+	}
+	// during opens a dialog and types in it with a refresh in flight, then lets
+	// the refresh finish.
+	during := func(act func()) {
+		t.Helper()
+		release := front.hold(dashboard)
+		b.click("#refresh", "")
+		b.refreshing = true
+		act()
+		b.refreshing = false
+		release()
+	}
+
+	b.connect(front.URL, "alice-token")
+	b.pin("alpha")
+	b.connectShuttle(shuttleToken)
+	settled()
+	b.visit("Tickets")
+	b.openRow(id)
+
+	// The editor outlives a refresh that brings in another client's edit, and
+	// saving is still held to the revision it was opened with.
+	release := shuttle.hold("/v2/service")
+	during(func() {
+		b.click(edit, "")
+		b.fill(title, "Titled by the operator")
+		retitle("Titled by the agent")
+	})
+	b.shows("#detail h2", "Titled by the agent")
+	keeps(title, "Titled by the operator")
+	b.click("#editor button", "Save changes")
+	b.shows("#reconcile", "Another editor changed this ticket", "Titled by the operator", "Titled by the agent")
+	if tk, err := f.store("alpha").Get("plan-e001"); err != nil || tk.Title != "Titled by the agent" {
+		t.Errorf("the refused save left %+v, %v", tk, err)
+	}
+	// Shuttle answers after the tickets are read, and the page behind the
+	// editor shows it.
+	b.reads(id)
+	release()
+	b.shows("#detail", "Run history")
+	keeps(title, "Titled by the operator")
+	b.click("#editor button", "Cancel")
+	closed()
+
+	// Settings says so when the refresh cuts short its read of the notebooks.
+	release = shuttle.hold("/v2/observers")
+	during(func() {
+		b.click("#settings", "")
+		b.shows("#notebook-projects", "Reading notebooks")
+		b.fill("#token", "typed")
+		retitle("Retitled for #token")
+	})
+	b.shows("#detail h2", "Retitled for #token")
+	b.shows("#notebook-projects", "Shuttle was refreshed")
+	keeps("#token", "typed")
+	release()
+	b.click("#preferences button", "Cancel")
+	closed()
+	b.shows("#detail", "Run history")
+
+	// Notebooks assigned to projects are saved for the host they were read
+	// from, which the page does not know again until Shuttle answers.
+	const notebook = "#notebook-projects select"
+	release = shuttle.hold("/v2/service")
+	during(func() {
+		b.click("#settings", "")
+		b.choose(notebook, "alpha")
+		retitle("Retitled for notebooks")
+	})
+	b.shows("#detail h2", "Retitled for notebooks")
+	keeps(notebook, "alpha")
+	b.click("#preferences button[type=submit]", "Save settings")
+	closed()
+	var assigned map[string]string
+	b.eval("JSON.parse(localStorage.getItem('weaver.' + location.origin + '.notebookProjects.h-studio')) ?? {}", &assigned)
+	if assigned["ops/nightly"] != "alpha" {
+		t.Errorf("the assignments saved are %v, want ops/nightly in alpha", assigned)
+	}
+	release()
+	b.shows("#detail", "Run history")
+	b.click("#settings", "")
+	b.shows("#notebook-projects", "ops/nightly")
+	keeps(notebook, "alpha")
+	b.click("#preferences button", "Cancel")
+	closed()
+
+	for _, d := range []struct{ open, name, field string }{
+		{"#detail [data-action=pad-edit]", "", "#pad-editor [name=comment]"},
+		{"#rail button", "New group", "#group-form [name=name]"},
+		{"#search", "", "#workspace-search"},
+	} {
+		now := "Retitled for " + d.field
+		during(func() {
+			b.click(d.open, d.name)
+			b.fill(d.field, "plan")
+			retitle(now)
+		})
+		b.shows("#detail h2", now)
+		keeps(d.field, "plan")
+		if d.field == "#workspace-search" {
+			// What it has found is from the new read too.
+			b.shows("#ticket-results", now)
+			b.shows("#session-results", "Session of the plan")
+		}
+		b.click("dialog [data-action=close][aria-label=Close]", "")
+		closed()
+		settled()
+	}
+
+	// New ticket waits for a refresh to finish, and can be open when an edit
+	// made from the page starts one.
+	b.visit("Tickets")
+	b.openRow("alpha/idea-c002")
+	release = front.hold("/api/ticket_edit")
+	b.click("#detail button", "Mark ready")
+	b.click("#new-ticket", "")
+	b.fill(title, "Typed in a new ticket")
+	release()
+	b.shows("#detail .metadata", "Ready")
+	keeps(title, "Typed in a new ticket")
+
+	// Leaving the page closes the dialog, and so does a link to the same page.
+	var left bool
+	b.eval("(history.back(), true)", &left)
+	closed()
+	settled()
+	b.visit("Tickets")
+	b.openRow(id)
+	b.click("#search", "")
+	b.fill("#workspace-search", id)
+	b.click("#ticket-results .record-title a", "")
+	closed()
+	b.reads(id)
+
+	// The address of Manage projects opens it once the tickets are read, unless
+	// Settings is already in use.
+	release = front.hold(dashboard)
+	b.open(front.URL + "/#projects/manage")
+	b.shows("#page", "Loading Weaver")
+	b.refreshing = true
+	b.click("#settings", "")
+	b.fill("#token", "typed")
+	b.refreshing = false
+	release()
+	b.shows("#page h1", "Projects")
+	keeps("#token", "typed")
+	b.click("#preferences button", "Cancel")
+	b.click("#page button", "Manage projects")
+	b.shows("dialog", "Manage projects")
+	b.click("dialog button", "Done")
+	closed()
+	settled()
+
+	// A refused token still closes the editor.
+	b.visit("Tickets")
+	b.openRow(id)
+	during(func() {
+		b.click(edit, "")
+		b.fill(title, "Typed before the refusal")
+		front.answer(http.StatusUnauthorized)
+	})
+	b.shows("#connect", "Check your token")
+	closed()
 }
 
 // The header names the running release and how long ago it went live, apart from

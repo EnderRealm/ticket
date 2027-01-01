@@ -148,15 +148,21 @@ function route(view = history.state) {
   selectedID = focusID || view?.selectedID || ''
   listTop = view?.listTop || 0
   detailTop = view?.detailTop || 0
-  if (dialog.open) dialog.close()
   if (narrow.matches) updateRail(false)
   document.title = (spec?.label || title(page)) + ' · Weaver'
   render()
   restoreScroll(view)
   if (ws && location.hash === '#projects/manage') {
     history.replaceState(null, '', '#projects')
-    projectAction('project-manager')
+    if (!dialog.open) projectAction('project-manager')
   }
+}
+
+// Leaving the page closes its dialog. A refresh redraws the page through route
+// alone, so what someone is typing in a dialog outlives it.
+function navigate() {
+  if (dialog.open) dialog.close()
+  route()
 }
 
 function providerNotice() {
@@ -226,7 +232,11 @@ async function refresh(force = false) {
     if (current === refreshing) {
       loading = false
       if (ws && ws.data === lastData) header()
-      else route(lastData && ws ? viewState() : null)
+      else {
+        route(lastData && ws ? viewState() : null)
+        // An open search has results, and reads under way, from the last data.
+        if (dialog.open && $('#workspace-search')) searchResults()
+      }
     }
   }
 }
@@ -301,7 +311,7 @@ function redraw() {
 
 function redrawProviders(provider) {
   const resourceChanged = resources[page] && !(provider === shuttle && page === 'knowledge')
-  if (resourceChanged || ['projects', 'inbox'].includes(page) || (page === 'tickets' && loaded && !dialog.open)) {
+  if (resourceChanged || ['projects', 'inbox'].includes(page) || (page === 'tickets' && loaded)) {
     redraw()
   } else {
     ensureJobs()
@@ -453,7 +463,9 @@ function openSettings() {
     shuttle.configure(origin, token)
     refreshShuttle()
   }, ws, (host,mapping) => {
-    if (!ws || host !== ws.shuttle.host || !saveLocal('notebookProjects.' + host, mapping)) return
+    // The mapping belongs to the host it was made for. A host Shuttle has yet to
+    // name again picks it up when it does.
+    if (!saveLocal('notebookProjects.' + host, mapping) || host !== ws?.shuttle.host) return
     ws.notebookProjects = mapping
     delete ws.catalogs.observers
     redrawProviders(shuttle)
@@ -852,20 +864,25 @@ function sessionResults() {
     (state ? '<p>' + escape(state) + '</p>' : '')
 }
 
-function search() {
-  if (!ws || dialog.open) return
+function searchResults() {
   ensureLoom()
   ensureKnowledge()
+  const query = $('#workspace-search').value
+  const found = ws.tickets.filter(t => matches(t, query)).sort((a, b) => b.changed.localeCompare(a.changed)).slice(0, 40)
+  const tickets = found.map(t => `<div class="related">${mark(t.project)}
+    ${recordTitle(ws, t)}${idButton(t.id)}</div>`).join('')
+  $('#ticket-results').innerHTML = tickets ? '<h3>Tickets</h3>' + tickets : ''
+  sessionResults()
+  knowledgeResults()
+}
+
+function search() {
+  if (!ws || dialog.open) return
   modal('Search workspace', `<input id="workspace-search" type="search" aria-label="Search workspace" placeholder="Ticket, session, knowledge, project or ID" autocomplete="off">
     <div class="search-results"><div id="ticket-results"></div><div id="session-results"></div><div id="knowledge-results"></div><p class="search-empty" role="status">No matching records.</p></div>`)
   const input = $('#workspace-search')
   input.oninput = () => {
-    const found = ws.tickets.filter(t => matches(t, input.value)).sort((a, b) => b.changed.localeCompare(a.changed)).slice(0, 40)
-    const tickets = found.map(t => `<div class="related">${mark(t.project)}
-      ${recordTitle(ws, t)}${idButton(t.id)}</div>`).join('')
-    $('#ticket-results').innerHTML = tickets ? '<h3>Tickets</h3>' + tickets : ''
-    sessionResults()
-    knowledgeResults()
+    searchResults()
     $('.search-results').scrollTop = 0
   }
   input.oninput()
@@ -1086,7 +1103,7 @@ document.addEventListener('click', event => {
   rememberView()
   if (link.hash === location.hash) {
     event.preventDefault()
-    route()
+    navigate()
   }
 })
 
@@ -1135,7 +1152,7 @@ dialog.onclick = event => {
   const rect = dialog.getBoundingClientRect()
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close()
 }
-window.addEventListener('hashchange', () => route())
+window.addEventListener('hashchange', navigate)
 narrow.addEventListener('change', () => updateRail(!narrow.matches))
 phone.addEventListener('change', render)
 updateRail(!narrow.matches)

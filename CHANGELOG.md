@@ -12,6 +12,7 @@
 - The server's launchd job has 30 seconds to stop before it is killed, which outlasts the 20 a stop can take, and the watchdog leaves the server alone during an update.
 
 ### Fixed
+- A refresh that finishes in Weaver no longer closes an open dialog and drops what was typed in it, in the ticket editor, Settings, Search, the Scratch pad and the other forms. Saving a ticket the refresh found changed still asks which values to keep, and an open Search shows results from the new read. Going to another page or losing the connection's authorization still closes the dialog.
 - In hosted mode, `tk serve` no longer fails the first tool call after a tk server restart with `EOF`. It sent the call on a kept-alive connection the stopped server had closed; each request now goes on a connection of its own. A call the server may have run is still reported as an error and never sent again.
 
 ## [8.19.0] - 2027-01-01

@@ -36,6 +36,9 @@ type browser struct {
 	stderr  string
 	session string
 	lastID  int
+	// refreshing has click act while a refresh of the page is in flight, which
+	// it otherwise waits out.
+	refreshing bool
 }
 
 // browserPath finds a browser. Without one a local run skips; CI fails, so it
@@ -212,7 +215,8 @@ func (b *browser) call(method string, params map[string]any, out any) {
 const pageFind = `
 const find = (selector, text = '') => [...document.querySelectorAll(selector)].filter(e =>
   e.checkVisibility({visibilityProperty: true}) && (e.innerText + ' ' + (e.ariaLabel || '')).includes(text))
-const reading = () => Boolean(document.querySelector('#refresh.loading')) ||
+const refreshing = () => Boolean(document.querySelector('#refresh.loading'))
+const reading = () => refreshing() ||
   find('#detail [role=status]', 'Loading ticket').length > 0
 `
 
@@ -305,14 +309,19 @@ func (b *browser) gone(selector string) {
 }
 
 // click presses the one element matching selector and text, once the page has
-// drawn it, enabled it and left nothing over it.
+// drawn it, enabled it and left nothing over it. With b.refreshing set, a
+// refresh has to be in flight when it does.
 func (b *browser) click(selector, text string) {
 	b.t.Helper()
+	wait := "reading()"
+	if b.refreshing {
+		wait = "!refreshing()"
+	}
 	var at []float64
 	b.until("a clickable "+selector+" "+strconv.Quote(text), func() bool {
 		b.eval(`(() => {
 			const [e, ...others] = find(`+js(selector)+`, `+js(text)+`)
-			if (!e || others.length || e.matches(':disabled') || reading()) return []
+			if (!e || others.length || e.matches(':disabled') || `+wait+`) return []
 			e.scrollIntoView({block: 'nearest'})
 			const box = e.getBoundingClientRect()
 			const at = [box.x + box.width / 2, box.y + box.height / 2]

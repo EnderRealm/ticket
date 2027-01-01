@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -29,20 +30,35 @@ var webTokens = []string{"alice-token", "bob-token", shuttleToken}
 // dropped is the status a switchable server uses for a connection it cuts.
 const dropped = -1
 
-// gate answers for the server behind it while status is set, and keeps what
-// each request that reached it carried.
+// gate answers for the server behind it while status is set, holds the requests
+// for one path while it is told to, and keeps what each request that reached it
+// carried.
 type gate struct {
 	*httptest.Server
 	mu     sync.Mutex
 	status int
-	urls   []string
-	tokens []string
+	path   string
+	held   chan struct{}
+	// release ends the last hold, and does nothing once it has.
+	release func()
+	urls    []string
+	tokens  []string
 }
 
 func newGate(t *testing.T, header string, gated func(path string) bool, next http.Handler) *gate {
 	t.Helper()
-	g := &gate{}
+	g := &gate{release: func() {}}
 	g.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		path, held := g.path, g.held
+		g.mu.Unlock()
+		if held != nil && r.URL.Path == path {
+			select {
+			case <-held:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		g.mu.Lock()
 		status := g.status
 		g.urls = append(g.urls, r.URL.String())
@@ -60,7 +76,14 @@ func newGate(t *testing.T, header string, gated func(path string) bool, next htt
 		}
 	}))
 	g.Config.ErrorLog = log.New(os.Stderr, "", 0)
-	t.Cleanup(g.Close)
+	t.Cleanup(func() {
+		// Close waits for the requests in flight, a held one included.
+		g.mu.Lock()
+		release := g.release
+		g.mu.Unlock()
+		release()
+		g.Close()
+	})
 	return g
 }
 
@@ -68,6 +91,22 @@ func (g *gate) answer(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.status = status
+}
+
+// hold keeps requests for path in flight until release. They are answered as of
+// the release, from what the server holds then.
+func (g *gate) hold(path string) (release func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	held := make(chan struct{})
+	g.path, g.held = path, held
+	g.release = sync.OnceFunc(func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.held = nil
+		close(held)
+	})
+	return g.release
 }
 
 // carried is every token the gate has seen since the last call.
@@ -94,8 +133,9 @@ func newFront(t *testing.T, f *hostedFixture) *gate {
 }
 
 // newShuttle is a Shuttle host with one finished job and one book, both of
-// alpha/plan-e001, that admits shuttleToken.
-func newShuttle(t *testing.T) *gate {
+// alpha/plan-e001, that admits shuttleToken. more adds to what it answers, by
+// path.
+func newShuttle(t *testing.T, more ...map[string]string) *gate {
 	t.Helper()
 	const run = `"project":"alpha","run_id":"r-1","ticket":"alpha/plan-e001","state":"over","outcome":"succeeded","landing":"landed","created_at":"2026-12-02T10:00:00Z","updated_at":"2026-12-02T11:00:00Z"`
 	replies := map[string]string{
@@ -107,6 +147,9 @@ func newShuttle(t *testing.T) *gate {
 		"/v2/observers":             `"observers":[]`,
 		"/v2/books":                 `"books":[{"epic":"alpha/plan-e001","name":"The plan","revision":1}]`,
 		"/v2/books/alpha/plan-e001": `"book":{"epic":"alpha/plan-e001","revision":1,"phases":[{"name":"First","steps":[]}],"steps":[]}`,
+	}
+	for _, m := range more {
+		maps.Copy(replies, m)
 	}
 	return newGate(t, "Authorization", func(string) bool { return true }, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+shuttleToken {

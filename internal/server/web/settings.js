@@ -39,11 +39,17 @@ export function settings(onChange, shuttle, onShuttle, ws, setNotebooks) {
   const form = $('#preferences')
   if (notebooks) {
     const target = form.querySelector('#notebook-projects div')
-    const active = () => dialog.open && form.isConnected && provider === shuttle.data
+    const active = () => dialog.open && form.isConnected
+    // A refresh of Shuttle ends this read, which can settle either way.
+    const replaced = () => {
+      if (provider === shuttle.data) return false
+      target.textContent = 'Shuttle was refreshed. Reopen Settings to assign notebooks.'
+      return true
+    }
     notebookIndex(ws,path => shuttle.read(path,undefined,provider.host)).then(index => {
-      if (active()) target.innerHTML = notebookSettings(ws,index)
+      if (active() && !replaced()) target.innerHTML = notebookSettings(ws,index)
     }).catch(error => {
-      if (!active()) return
+      if (!active() || replaced()) return
       if (error.kind === 'unauthenticated') return onChange(error)
       target.textContent = 'Notebook assignments unavailable. ' + error.message
     })
