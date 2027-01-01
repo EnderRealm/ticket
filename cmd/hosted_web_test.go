@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/EnderRealm/ticket/v8/internal/project"
+	"github.com/EnderRealm/ticket/v8/internal/server"
 	"github.com/EnderRealm/ticket/v8/pkg/ticket"
 )
 
@@ -27,7 +28,7 @@ func (b *browser) connect(url, token string) {
 	}
 	b.fill("#access-token", token)
 	b.click("#connect button[type=submit]", "Connect")
-	b.shows("#stamp", "tk test")
+	b.shows("#stamp", "Tickets read")
 }
 
 func (b *browser) disconnect() {
@@ -391,7 +392,7 @@ func TestHostedWebUnavailable(t *testing.T) {
 	wantNoText(t, "a first read with no service", b.shows("#page", "Ticket unavailable", lost), "No tickets", "No matching", "Inbox clear")
 	f.start(address)
 	b.click("#page button", "Retry")
-	b.shows("#stamp", "tk test")
+	b.shows("#stamp", "Tickets read")
 	b.pin("alpha")
 
 	// Read in full, with nothing to show.
@@ -455,4 +456,63 @@ func TestHostedWebUnavailable(t *testing.T) {
 	b.gone("#notice")
 	b.shows("#detail h2", "Third title")
 	wantNoText(t, "the detail after reconnecting", b.reads("alpha/saved-c001"), "First title", "Second title", "Typed while away")
+}
+
+// The header names the running release and how long ago it went live, apart from
+// when the tickets were read, and keeps every control in reach at each width the
+// layout changes at.
+func TestHostedWebRelease(t *testing.T) {
+	f := newHostedFixture(t)
+	b := newBrowser(t)
+	b.connect(f.url, "alice-token")
+	wantNoText(t, "a local build's header", b.shows("#stamp", "Not a release", "Tickets read"), "updated", "test")
+
+	reads := func(tag string, liveAt *time.Time, wants ...string) string {
+		t.Helper()
+		f.stop()
+		f.options = []server.Option{server.WithRelease(func() *server.Release { return &server.Release{Tag: tag, LiveAt: liveAt} })}
+		f.start(strings.TrimPrefix(f.url, "http://"))
+		b.click("#refresh", "")
+		return b.shows("#stamp", append(wants, "Tickets read")...)
+	}
+	ago := func(d time.Duration) *time.Time {
+		at := time.Now().Add(-d)
+		return &at
+	}
+	wantNoText(t, "the header of a release with no known age", reads("v8.17.0", nil, "v8.17.0"), "updated")
+	reads("v8.18.0", ago(0), "v8.18.0 · updated just now")
+	reads("v8.18.0", ago(3*24*time.Hour), "v8.18.0 · updated 3 days ago")
+	reads("v10.20.30", ago(365*24*time.Hour), "v10.20.30 · updated 365 days ago")
+
+	for _, width := range []int{390, 430, 431, 600, 601, 720, 721, 1000, 1001, 1110, 1111, 1260, 1261} {
+		b.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": 800, "deviceScaleFactor": 1, "mobile": false}, nil)
+		var faults []string
+		// The default sans of a Linux runner can be far wider than any font the
+		// page gets on a phone or a Mac; Liberation Sans is close to theirs.
+		b.eval(`(() => {
+			document.documentElement.style.setProperty('--font-sans', '-apple-system, "Liberation Sans", sans-serif')
+			const read = document.querySelector('#stamp > span')
+			read.lastChild.textContent = ' Dec 28, 12:28 PM'
+			const faults = []
+			const header = document.querySelector('header').getBoundingClientRect()
+			const release = document.querySelector('#stamp b')
+			const parts = ['.brand', '#toggle', '#search', '#stamp b', '#stamp > span', '#refresh', '#new-ticket', '#settings']
+				.map(name => ({name, e: document.querySelector(name), box: document.querySelector(name).getBoundingClientRect()}))
+			for (const {name, e, box} of parts) {
+				if (box.left < 0 || box.right > innerWidth || box.top < header.top || box.bottom > header.bottom) faults.push(name + ' is outside the header')
+				if (!e.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))) faults.push(name + ' is covered')
+			}
+			parts.forEach((a, i) => parts.slice(i + 1).forEach(b => {
+				if (a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) faults.push(a.name + ' overlaps ' + b.name)
+			}))
+			if (release.scrollWidth > release.clientWidth) faults.push('the release is cut short')
+			if (!read.innerText.includes('Tickets read')) faults.push('the read time is not named')
+			if (innerWidth <= 600 && Math.abs(release.getBoundingClientRect().top - read.getBoundingClientRect().top) > 2) faults.push('the status takes two lines')
+			if (document.documentElement.scrollWidth > innerWidth) faults.push('the page scrolls sideways')
+			return faults
+		})()`, &faults)
+		if len(faults) > 0 {
+			t.Errorf("header at %dpx: %s", width, strings.Join(faults, "; "))
+		}
+	}
 }

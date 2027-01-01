@@ -36,6 +36,7 @@ type dashboardJSON struct {
 	LoomAvailable bool           `json:"loom_available,omitempty"`
 	ShuttleOrigin string         `json:"shuttle_origin,omitempty"`
 	Version       string         `json:"version"`
+	Release       *Release       `json:"release,omitempty"`
 	Snapshot      string         `json:"snapshot"`
 	Complete      bool           `json:"complete"`
 	Namespaces    []string       `json:"namespaces"`
@@ -71,7 +72,7 @@ func (a *api) dashboard(w http.ResponseWriter, r *http.Request) {
 	out := dashboardJSON{
 		ShuttleOrigin: a.shuttleOrigin,
 		LoomAvailable: a.loomBin != "",
-		Version:       a.version, Snapshot: snap.Revision(), Complete: snap.Complete,
+		Version:       a.version, Release: a.release, Snapshot: snap.Revision(), Complete: snap.Complete,
 		Namespaces: nonNil(snap.Namespaces()), Diagnostics: snap.Diagnostics(),
 		Tickets: make([]dashboardRow, 0, len(snap.Tickets)),
 	}

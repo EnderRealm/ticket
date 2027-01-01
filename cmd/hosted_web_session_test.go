@@ -173,7 +173,7 @@ func (b *browser) saved(wants ...string) {
 // signedIn waits for live tickets and jobs, with no token asked for.
 func (b *browser) signedIn() {
 	b.t.Helper()
-	b.shows("#stamp", "tk test")
+	b.shows("#stamp", "Tickets read")
 	b.visit("Runs")
 	b.shows("#results", "alpha/plan-e001")
 	if form := b.text("#connect"); form != "" {
@@ -224,7 +224,7 @@ func TestHostedWebStaysSignedIn(t *testing.T) {
 	b.signedIn()
 	b.saved("alice-token")
 	b.reload()
-	b.shows("#stamp", "tk test")
+	b.shows("#stamp", "Tickets read")
 	b.shows("#results", "Shuttle disconnected")
 
 	// A read that fails is not a refusal, of either token.

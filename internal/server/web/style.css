@@ -68,10 +68,10 @@ header { grid-column: 1/-1; background: var(--surface); border-bottom: var(--pan
 .tools { flex: 1; min-width: 0; padding-inline: var(--page-gutter) }
 #search {
   width: min(380px, 42%); padding: 0 var(--space-10); background: var(--surface-quiet); border: var(--panel-border);
-  font-size: var(--type-label); justify-content: flex-start; margin-right: auto;
+  font-size: var(--type-label); justify-content: flex-start; margin-right: auto; flex-shrink: 1; overflow: hidden; white-space: nowrap;
 }
 #search kbd { margin-left: auto; border: var(--panel-border); background: var(--surface); padding: 0 var(--space-6); border-radius: var(--radius-detail) }
-#stamp { color: var(--ink-muted); font-size: var(--type-meta); gap: var(--space-12); min-width: 0; white-space: nowrap }
+#stamp { color: var(--ink-muted); font-size: var(--type-meta); gap: var(--space-12); flex: none; white-space: nowrap }
 #stamp b { background: var(--surface-muted); display: block; overflow: hidden; text-overflow: ellipsis }
 #stamp > span { gap: var(--space-6); flex: none }
 #rail { min-height: 0; padding: var(--space-8) var(--space-12); background: var(--surface); border-right: var(--panel-border);
@@ -298,6 +298,7 @@ fieldset button { flex: 1 }
 }
 @media (max-width: 1000px) {
   .brandbar { width: 186px }
+  #stamp { flex-direction: column; align-items: flex-start; gap: 0 }
   #rail { padding-inline: var(--space-6) }
   body:not(.expanded) #rail nav a { justify-content: center; padding: 0 }
   body:not(.expanded) #rail nav span, body:not(.expanded) .rail-projects { display: none }
@@ -306,7 +307,7 @@ fieldset button { flex: 1 }
   #shade { position: fixed; inset: var(--height-header) 0 0; background: var(--scrim); z-index: var(--layer-shade); border-radius: 0 }
 }
 @media (max-width: 945px), (min-width: 1001px) and (max-width: 1110px) {
-  #stamp > span > span, #search kbd { display: none }
+  #search kbd { display: none }
   .toolbar { flex-wrap: wrap }
   .filter-toggle { display: inline-flex; border: var(--panel-border); background: var(--surface) }
   .filters { display: none; flex-basis: 100%; flex-wrap: wrap }
@@ -326,9 +327,8 @@ fieldset button { flex: 1 }
 }
 @media (max-width: 600px) {
   header { padding-bottom: var(--space-24); position: relative }
-  #stamp { position: absolute; bottom: var(--space-4); left: var(--space-14); gap: var(--space-10); font-size: var(--type-caption);
+  #stamp { position: absolute; bottom: var(--space-4); left: var(--space-14); flex-direction: row; align-items: center; gap: var(--space-10); font-size: var(--type-caption);
     max-width: calc(100% - 2 * var(--space-14)) }
-  #stamp > span > span { display: inline }
   #stamp b { padding-block: 0; font-size: inherit }
   .toolbar > .control { flex: 0 1 116px }
   .toolbar > .control .icon:first-child { display: none }
@@ -343,7 +343,9 @@ fieldset button { flex: 1 }
   .expanded #rail .rail-section { grid-column: 1 / -1; padding-block: var(--space-6) 0 }
 }
 @media (max-width: 430px) {
-  #stamp > span > span { display: none }
+  #stamp { right: var(--space-14); justify-content: space-between; gap: var(--space-8) }
+  #stamp b { padding: 0; background: none }
+  #stamp .icon { display: none }
 }
 @media (max-width: 380px) {
   .brand { font-size: var(--type-card) }

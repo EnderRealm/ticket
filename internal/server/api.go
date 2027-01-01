@@ -140,6 +140,8 @@ type api struct {
 	loomBin       string
 	loomSlots     chan struct{}
 	version       string
+	liveRelease   func() *Release
+	release       *Release
 	live          *ticket.Live
 	root          string
 	server        *ticketmcp.Server

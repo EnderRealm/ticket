@@ -23,7 +23,7 @@ import {scratchControls, scratchList} from './scratch.js'
 import {sessions} from './sessions.js'
 import {settings} from './settings.js'
 import {scopeShuttle, served, settled, Shuttle} from './shuttle.js'
-import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, rowLink, stamp, ticketLink, title, toast} from './ui.js'
+import {$, button, copy, count, empty, escape, idButton, modal, recordTitle, rowLink, stamp, ticketLink, title, toast, updatedAgo} from './ui.js'
 import * as views from './views.js'
 
 const loom = new Loom(request)
@@ -184,9 +184,12 @@ function header() {
   $('#new-ticket').toggleAttribute('inert', loading)
   $('#refresh').disabled = loading || !connected()
   $('#refresh').classList.toggle('loading', loading)
-  $('#stamp').innerHTML = ws ? `<b title="tk ${escape(ws.data.version)}">tk ${escape(ws.data.version)}</b>
+  const release = ws?.data.release
+  const live = release?.live_at
+  $('#stamp').innerHTML = ws ? `<b title="tk ${escape(ws.data.version)}${live ? ', live since ' + escape(new Date(live).toLocaleString()) : ''}">${
+    release ? escape(release.tag) + (live ? ' · ' + updatedAgo(live) : '') : 'Not a release'}</b>
     <span title="${escape(updated.toLocaleString())}">${icon('clock', 14)}
-      <span>Last updated</span> ${stamp(updated)}</span>` : ''
+      <span>Tickets read</span> ${stamp(updated)}</span>` : ''
   $('#rail').innerHTML = views.rail(ws, page)
   $('#notice').innerHTML = [
     error && ws ? `<div class="warning">${icon('alert')}${escape(error.message)} Showing the last successful read.

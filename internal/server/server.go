@@ -83,6 +83,9 @@ func Serve(ctx context.Context, live *ticket.Live, root string, clients *Clients
 			return err
 		}
 	}
+	if a.liveRelease != nil {
+		a.release = a.liveRelease()
+	}
 	srv := &http.Server{Handler: handler(a, clients)}
 	srv.RegisterOnShutdown(a.stopStreams)
 	errc := make(chan error, 1)
@@ -105,6 +108,23 @@ func Serve(ctx context.Context, live *ticket.Live, root string, clients *Clients
 	}
 	log.Printf("server: stopped")
 	return nil
+}
+
+// Release is the release the server runs and when it went live on this host,
+// which is nil when that is not known.
+type Release struct {
+	Tag    string     `json:"tag"`
+	LiveAt *time.Time `json:"live_at,omitempty"`
+}
+
+// WithRelease has GET /api/dashboard report the release live returns, or none
+// for nil. live may record the release as live, so it is called only once
+// nothing can refuse the start, the maintenance loops included.
+func WithRelease(live func() *Release) Option {
+	return func(a *api) error {
+		a.liveRelease = live
+		return nil
+	}
 }
 
 // Option configures an optional provider before the service accepts requests.

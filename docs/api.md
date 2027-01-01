@@ -158,7 +158,12 @@ An empty result with `complete: false` is not known to be empty.
 The static Weaver shell at `/` and its assets under `/web/` contain no ticket data.
 The browser uses the same bearer-authenticated endpoints as other clients.
 `GET /api/dashboard` returns the running tk `version`, `snapshot`, `complete`,
-`namespaces`, optional `diagnostics` and `tickets` from one reading. Each row wraps
+`namespaces`, optional `diagnostics` and `tickets` from one reading. When the server
+runs a release, `release` has its `tag`, such as `v8.19.0`, and `live_at`, when that
+release first started on this host (RFC 3339 UTC). A restart on the same release keeps
+`live_at`. The server records it in `~/.ticket/state/server-release.json`, and omits it
+when that file cannot be read or written and under `TK_STORE_ROOT`. A build that is not
+a release has no `release`. Each row wraps
 the normal `ticket_list` summary in `ticket`. A duplicate qualified ID appears in
 the diagnostics and is omitted from the rows because it cannot be opened unambiguously.
 

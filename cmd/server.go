@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/EnderRealm/ticket/v8/internal/server"
 	"github.com/EnderRealm/ticket/v8/pkg/ticket"
@@ -50,8 +51,10 @@ var serverCmd = &cobra.Command{
 		"and the others take it over when the holder exits. GET /api/status reports it\n" +
 		"as maintenance: whether this process holds it (and the holder's pid), the last\n" +
 		"sync attempt, error and success, and the last journal cycle per project. Under\n" +
-		"TK_STORE_ROOT it runs neither and says so on stderr. Start, stop, every graph\n" +
-		"rebuild and every request's caller are logged to stderr; tokens never are.",
+		"TK_STORE_ROOT it runs neither and says so on stderr. A release records when it\n" +
+		"first started in ~/.ticket/state/server-release.json, for the age Weaver shows;\n" +
+		"under TK_STORE_ROOT it does not. Start, stop, every graph rebuild and every\n" +
+		"request's caller are logged to stderr; tokens never are.",
 	Example: `  printf %s "$TOKEN" | shasum -a 256    # the token_sha256 for the clients file
   tk server --listen 127.0.0.1:7600 --clients ~/.ticket/server-clients.yaml
   printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- 127.0.0.1:7600/api/status | jq .snapshot
@@ -97,7 +100,7 @@ func init() {
 // returns once both have stopped, or maintenanceStopTimeout after the server
 // has, so the lock is free for another process. A start that server.Serve
 // refuses never starts the loop, and so leaves the store and its tickets as
-// they were.
+// they were, nor does it record a release as live.
 func runServer(ctx context.Context, store *ticket.MultiStore, root string, clients *server.Clients, ln net.Listener, options ...server.Option) error {
 	var m *maintenance
 	start := func() (func() server.MaintenanceStatus, error) {
@@ -107,6 +110,7 @@ func runServer(ctx context.Context, store *ticket.MultiStore, root string, clien
 		}
 		return m.Status, nil
 	}
+	options = append(options, server.WithRelease(func() *server.Release { return liveRelease(version(), time.Now()) }))
 	err := server.Serve(ctx, ticket.NewLive(store), root, clients, ln, start, version(), options...)
 	if m != nil {
 		m.stop()

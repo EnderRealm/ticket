@@ -274,14 +274,18 @@ func (m *maintenance) syncStatusPath() string {
 	return filepath.Join(filepath.Dir(m.lockPath), "maintenance-sync.json")
 }
 
-// persistSync replaces the sync status file with st through a rename, so a
-// reader never sees a partial one.
 func (m *maintenance) persistSync(st server.SyncStatus) error {
-	data, err := json.Marshal(st)
+	return replaceJSON(m.syncStatusPath(), st)
+}
+
+// replaceJSON replaces the file at path with v through a rename, so a reader
+// never sees a partial one.
+func replaceJSON(path string, v any) error {
+	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(m.lockPath), ".maintenance-sync-*.json")
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+strings.TrimSuffix(filepath.Base(path), ".json")+"-*.json")
 	if err != nil {
 		return err
 	}
@@ -294,7 +298,7 @@ func (m *maintenance) persistSync(st server.SyncStatus) error {
 		os.Remove(tmp.Name())
 		return err
 	}
-	return os.Rename(tmp.Name(), m.syncStatusPath())
+	return os.Rename(tmp.Name(), path)
 }
 
 // persistedSync is the sync status the holder last wrote, empty when none has

@@ -24,6 +24,14 @@ export function age(date) {
   return Math.floor(minutes / 1440) + 'd'
 }
 
+// A release's time is the server's clock, so one slightly ahead of this one is now.
+export function updatedAgo(date, now = Date.now()) {
+  const hours = Math.floor((now - Date.parse(date)) / 3600000)
+  if (hours < 1) return 'updated just now'
+  const [n, unit] = hours < 24 ? [hours, 'hour'] : [Math.floor(hours / 24), 'day']
+  return `updated ${n} ${unit}${n === 1 ? '' : 's'} ago`
+}
+
 export function badge(status, label = title(status)) {
   const kind = [...statuses, 'blocked', 'frontier'].includes(status) ? status : 'nofront'
   return `<span class="badge" style="--tone:var(--status-${kind},var(--ink-muted))">${icon(kind, 14)}${escape(label)}</span>`
