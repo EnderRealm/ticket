@@ -112,4 +112,6 @@ The `v*` tag push fires `.github/workflows/release.yml`, which runs `go vet ./..
 - publishes a GitHub release with archives + checksums (release notes use GitHub-native changelog),
 - updates the Homebrew formula `ticket` in the `EnderRealm/homebrew-tools` tap.
 
+**A tag also updates the live server.** Within about five minutes of the release being published, a launchd job on the Studio (`deploy/launchd/tk-server-updater.sh`) checks its checksum, installs it as `~/.tk-service/bin/tk` and restarts the tk server behind `tk.enderrealm.com`. It puts the previous binary back, and does not try that release again, if the server does not come up and report the new version. `~/.tk-service/updater.log` says what happened. On the Studio, `deploy/launchd/tk-server-job.sh pause` and `resume` stop and restart updates. README.md, "Releases on the live server", has how to go back by hand. A change under `deploy/launchd` is not installed by a release: run `deploy/launchd/tk-server-job.sh install` there again.
+
 Pushes to `master` without a tag run CI only — no release.

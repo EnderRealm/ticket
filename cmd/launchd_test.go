@@ -1,10 +1,14 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -13,11 +17,13 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/EnderRealm/ticket/v8/pkg/ticket"
 )
 
 // The launchd tests run the scripts in deploy/launchd: the watchdog against a
 // launchctl that answers as the real one was seen to, and, where it is asked
-// for, both jobs under the real launchd.
+// for, every job under the real launchd. updater_test.go has the updater's.
 
 const launchdLabel = "com.enderrealm.tk-rehearsal"
 
@@ -42,8 +48,10 @@ func TestServerWatchdog(t *testing.T) {
 		// file the case may leave for its next print, and n the number of
 		// prints so far.
 		print, kickstart string
-		kicks            bool
-		log              []string
+		// marker is how old the update marker is, if there is one.
+		marker time.Duration
+		kicks  bool
+		log    []string
 	}{
 		{
 			name:      "a loaded job with no process is started, once",
@@ -63,6 +71,23 @@ func TestServerWatchdog(t *testing.T) {
 		{name: "a job that is not loaded", print: `echo "Could not find service" >&2; exit 113`},
 		{name: "a job without a process only briefly", print: `if [ $((n % 3)) = 0 ]; then cat running; else cat stopped; fi`},
 		{name: "a job launchd keeps restarting itself", print: `sed "s/runs = 1/runs = $n/" stopped`},
+		{name: "a job stopped by an update", print: `cat stopped`, marker: time.Minute},
+		{
+			name:      "a job left stopped once its update ends",
+			print:     `if [ $n = 30 ]; then rm marker; fi; if [ -e started ]; then cat running; else cat stopped; fi`,
+			kickstart: `[ -e marker ] || touch started`,
+			marker:    time.Minute,
+			kicks:     true,
+			log:       []string{"state = not running"},
+		},
+		{
+			name:      "a job stopped by an update that died",
+			print:     `if [ -e started ]; then cat running; else cat stopped; fi`,
+			kickstart: `touch started`,
+			marker:    20 * time.Minute,
+			kicks:     true,
+			log:       []string{"state = not running"},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -77,7 +102,17 @@ func TestServerWatchdog(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cmd := exec.Command("bash", "../deploy/launchd/tk-server-watchdog.sh", launchdLabel)
+			marker := filepath.Join(dir, "marker")
+			if c.marker > 0 {
+				if err := os.WriteFile(marker, []byte("v1.0.0\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				began := time.Now().Add(-c.marker)
+				if err := os.Chtimes(marker, began, began); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("bash", "../deploy/launchd/tk-server-watchdog.sh", launchdLabel, marker)
 			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "POLL=0.1", fmt.Sprintf("GRACE=%d", int(grace.Seconds())))
 			var log strings.Builder
 			cmd.Stdout, cmd.Stderr = &log, &log
@@ -130,18 +165,81 @@ func TestServerWatchdog(t *testing.T) {
 	}
 }
 
-// TestServerLaunchdJobs installs both jobs under the real launchd, with a label,
-// a HOME, a store and a port of its own. It needs a login session on a Mac, and
-// several minutes:
+// releaseTk builds tk as a release of version is built.
+func releaseTk(t *testing.T, version string) []byte {
+	t.Helper()
+	// The tests move HOME, where go keeps its caches.
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "tk")
+	cmd := exec.Command("go", "build", "-o", out, "-ldflags", "-X github.com/EnderRealm/ticket/v8/cmd.Version="+version, "..")
+	cmd.Env = append(os.Environ(), "HOME="+u.HomeDir, "CGO_ENABLED=0")
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build tk %s: %v\n%s", version, err, msg)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// noteWriter adds numbered notes to one ticket through the server, without
+// pause, until stop.
+type noteWriter struct {
+	id     string
+	acked  map[string]bool
+	failed int
+	quit   chan struct{}
+	done   chan struct{}
+}
+
+func writeNotes(url, id string) *noteWriter {
+	w := &noteWriter{id: id, acked: map[string]bool{}, quit: make(chan struct{}), done: make(chan struct{})}
+	client := &http.Client{Timeout: apiTimeout}
+	go func() {
+		defer close(w.done)
+		for i := 0; ; i++ {
+			select {
+			case <-w.quit:
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+			text := fmt.Sprintf("note %d of %s", i, id)
+			body, _ := json.Marshal(map[string]string{"id": id, "text": text})
+			req, _ := http.NewRequest(http.MethodPost, url+"/api/ticket_add_note", bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+maintenanceToken)
+			resp, err := client.Do(req)
+			if err != nil {
+				w.failed++
+				continue
+			}
+			_, err = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if err == nil && resp.StatusCode == http.StatusOK {
+				w.acked[text] = true
+			} else {
+				w.failed++
+			}
+		}
+	}()
+	return w
+}
+
+// TestServerLaunchdJobs installs the jobs under the real launchd, with a label,
+// a HOME, a store, a port and releases of its own. It needs a login session on a
+// Mac, and up to fifteen minutes:
 //
-//	TK_LAUNCHD_TEST=1 go test ./cmd/ -run TestServerLaunchdJobs -v
+//	TK_LAUNCHD_TEST=1 go test ./cmd/ -run TestServerLaunchdJobs -v -timeout 30m
 func TestServerLaunchdJobs(t *testing.T) {
 	if os.Getenv("TK_LAUNCHD_TEST") == "" || runtime.GOOS != "darwin" {
 		t.Skip("set TK_LAUNCHD_TEST=1 on a Mac to run it")
 	}
 	s := newCutoverStudio(t)
 	label := fmt.Sprintf("%s.%d", launchdLabel, os.Getpid())
-	watchdog := label + "-watchdog"
+	watchdog, updater := label+"-watchdog", label+"-updater"
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
 	listen := strings.TrimPrefix(s.url, "http://")
 	plist := filepath.Join(s.op, "Library", "LaunchAgents", label+".plist")
@@ -155,10 +253,18 @@ func TestServerLaunchdJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	releases := newReleaseHost(t)
+	first := releaseTk(t, "1.0.0")
+	releases.publish(t, "v1.0.0", first)
+	seed := filepath.Join(t.TempDir(), "tk")
+	if err := os.WriteFile(seed, first, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	job := func(verb string) string {
 		t.Helper()
 		cmd := exec.Command("../deploy/launchd/tk-server-job.sh", verb)
-		cmd.Env = append(os.Environ(), "SVC="+s.service, "LISTEN="+listen, "TK="+filepath.Join(s.bin, "tk"), "LABEL="+label)
+		cmd.Env = append(os.Environ(), "SVC="+s.service, "LISTEN="+listen, "TK="+seed, "LABEL="+label, "RELEASES="+releases.URL)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("tk-server-job.sh %s: %v\n%s", verb, err, out)
@@ -173,7 +279,7 @@ func TestServerLaunchdJobs(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() {
-		for _, l := range []string{watchdog, label} {
+		for _, l := range []string{updater, watchdog, label} {
 			exec.Command("launchctl", "bootout", domain+"/"+l).Run()
 		}
 	})
@@ -297,9 +403,108 @@ func TestServerLaunchdJobs(t *testing.T) {
 	back("bootstrapped again", server)
 	t.Logf("watchdog.log:\n%s", watchdogLog())
 
+	// Updates, with clients at work throughout: writers, an agent's session
+	// opened before the first one, and the CLI.
+	updaterLog := func() string {
+		b, _ := os.ReadFile(filepath.Join(s.service, "updater.log"))
+		return string(b)
+	}
+	if got := updaterLog(); got != "" {
+		t.Errorf("the updater logged something with nothing to install:\n%s", got)
+	}
+	version := func() string {
+		resp, err := http.Get(s.url + "/healthz")
+		if err != nil {
+			return err.Error()
+		}
+		resp.Body.Close()
+		return resp.Header.Get("Tk-Version")
+	}
+	const clients = 4
+	var writers []*noteWriter
+	for i := range clients {
+		id := fmt.Sprintf("noted-%d", i)
+		s.file("alpha", &ticket.Ticket{ID: id, Title: id, Type: ticket.TypeFeature, Status: ticket.StatusReady})
+		writers = append(writers, writeNotes(s.url, "alpha/"+id))
+	}
+	laptop := t.TempDir()
+	s.switchClient(laptop, "", map[string]string{"alpha": s.repos["alpha"]})
+	session, _ := adapterSession(t, laptop, s.repos["alpha"])
+	clientsWork := func(when string) {
+		t.Helper()
+		toolResultOK(t, session, "ticket_show", map[string]any{"id": "seed-session", "notes_limit": 1})
+		if out, err := s.command(laptop, s.repos["alpha"], "show", "seed-session").CombinedOutput(); err != nil {
+			t.Errorf("%s: tk show: %v\n%s", when, err, out)
+		}
+	}
+	s.file("alpha", &ticket.Ticket{ID: "seed-session", Title: "Read by the session", Type: ticket.TypeFeature, Status: ticket.StatusReady})
+	clientsWork("before an update")
+
+	// launchd's own schedule starts this one.
+	server = pid(label)
+	recoveries = strings.Count(watchdogLog(), " kickstarting ")
+	releases.publish(t, "v1.1.0", releaseTk(t, "1.1.0"))
+	updated(t, updaterLog, "installed 1.1.0", 8*time.Minute)
+	server = back("updated", server)
+	if got := version(); got != "1.1.0" {
+		t.Errorf("the server reports %q after the update, want 1.1.0", got)
+	}
+	clientsWork("after an update")
+
+	releases.publish(t, "v1.2.0", []byte("#!/bin/sh\n[ \"$1\" = --version ] && echo 'tk version 1.2.0' && exit\necho 'no such release'\nexit 1\n"))
+	launchctl("kickstart", domain+"/"+updater)
+	updated(t, updaterLog, "tk 1.1.0 is back and answers", 8*time.Minute)
+	server = back("put back", server)
+	if got := version(); got != "1.1.0" || !strings.Contains(updaterLog(), "v1.2.0 did not come up and will not be tried again") {
+		t.Errorf("the server reports %q after the failed update, want 1.1.0", got)
+	}
+	clientsWork("after a failed update")
+	if got := strings.Count(watchdogLog(), " kickstarting ") - recoveries; got != 0 {
+		t.Errorf("the watchdog started the server %d times during the updates", got)
+	}
+
+	failures := 0
+	for _, w := range writers {
+		close(w.quit)
+		<-w.done
+		failures += w.failed
+		tk, err := s.project("alpha").Get(strings.TrimPrefix(w.id, "alpha/"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored := map[string]int{}
+		for _, n := range tk.Notes {
+			if stored[n.Text]++; stored[n.Text] > 1 {
+				t.Errorf("%q is stored more than once", n.Text)
+			}
+		}
+		lost := 0
+		for text := range w.acked {
+			if stored[text] == 0 {
+				lost++
+			}
+		}
+		t.Logf("%s: %d writes acknowledged, %d failed, %d stored", w.id, len(w.acked), w.failed, len(tk.Notes))
+		if lost > 0 || len(w.acked) == 0 {
+			t.Errorf("%s: %d of %d acknowledged writes are not in the store", w.id, lost, len(w.acked))
+		}
+	}
+	if failures == 0 {
+		t.Error("no write met a stopped server, so the updates were not written through")
+	}
+
+	back("killed after the updates", kill(label))
+	log := updaterLog()
+	launchctl("kickstart", "-k", domain+"/"+updater)
+	time.Sleep(5 * time.Second)
+	if got := updaterLog(); got != log || version() != "1.1.0" {
+		t.Errorf("a run after a failed release logged:\n%s", strings.TrimPrefix(got, log))
+	}
+	t.Logf("updater.log:\n%s", log)
+
 	job("uninstall")
 	job("uninstall")
-	for _, l := range []string{label, watchdog} {
+	for _, l := range []string{label, watchdog, updater} {
 		if _, ok := loaded(l); ok || exists(filepath.Join(filepath.Dir(plist), l+".plist")) {
 			t.Errorf("%s is still installed after uninstall", l)
 		}

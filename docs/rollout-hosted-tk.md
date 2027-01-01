@@ -221,12 +221,13 @@ With `SVC` and `LISTEN` exported, from a checkout of this repository:
 deploy/launchd/tk-server-job.sh install
 ```
 
-It writes two jobs to `~/Library/LaunchAgents`, starts them, and returns once `/healthz` answers:
+It copies `/opt/homebrew/bin/tk` to `$SVC/bin/tk`, unless the service already has a binary there, writes three jobs to `~/Library/LaunchAgents`, starts them, and returns once `/healthz` answers:
 
-- `com.enderrealm.tk-server` runs the server and logs to `$SVC/server.log`.
-- `com.enderrealm.tk-server-watchdog` starts the server when its job is loaded and has had no process for 15 seconds. launchd is asked to keep the server alive, but macOS can defer that without limit (`pended nondemand spawn` in `launchctl print`). Each recovery is a line in `$SVC/watchdog.log`, with the time and the state launchd was in. The watchdog never loads a job.
+- `com.enderrealm.tk-server` runs the server, from `$SVC/bin/tk`, and logs to `$SVC/server.log`.
+- `com.enderrealm.tk-server-watchdog` starts the server when its job is loaded and has had no process for 15 seconds. launchd is asked to keep the server alive, but macOS can defer that without limit (`pended nondemand spawn` in `launchctl print`). Each recovery is a line in `$SVC/watchdog.log`, with the time and the state launchd was in. The watchdog never loads a job, and leaves the server alone while an update is running.
+- `com.enderrealm.tk-server-updater` checks for a tk release every five minutes and installs it as `$SVC/bin/tk`, which restarts the server, or puts the previous binary back. It logs to `$SVC/updater.log`. [Releases on the live server](../README.md#releases-on-the-live-server) has how to pause it and how to go back a release. It changes no other tk on the machine.
 
-It can be run again. A server loaded from the same definition is not restarted; if the definition differs, it says so, replaces the job and restarts the server.
+It can be run again. A server loaded from the same definition is not restarted; if the definition differs, it says so, replaces the job and restarts the server. It never replaces `$SVC/bin/tk`, and refuses to run beside an update.
 
 *The rehearsal of 2026-12-25 ran the server's command directly. The jobs were rehearsed on 2026-12-28; see [The launchd jobs](#the-launchd-jobs).*
 
@@ -319,7 +320,7 @@ launchctl bootout "gui/$(id -u)/com.enderrealm.tk-server"
 while launchctl print "gui/$(id -u)/com.enderrealm.tk-server" >/dev/null 2>&1; do sleep 1; done
 ```
 
-The watchdog leaves an unloaded job alone, so the server stays down until it is loaded again. The next login loads it, because its file is still in `~/Library/LaunchAgents`; to keep it down longer, uninstall it.
+The watchdog and the updater leave an unloaded job alone, so the server stays down until it is loaded again. The next login loads it, because its file is still in `~/Library/LaunchAgents`; to keep it down longer, uninstall it.
 
 Start it again:
 
@@ -329,7 +330,7 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.enderrealm.tk
 
 If launchd defers the start, the watchdog makes it after about 20 seconds. If `bootstrap` fails with `Input/output error`, repeat it, or run the install command from [step 4](#4-start-the-service-on-the-store), which retries it.
 
-Remove both jobs, the watchdog first. This also waits for the server to exit, and leaves the rest of the service HOME, logs included:
+Remove the jobs, the updater and the watchdog first. This also waits for the server to exit, and leaves the rest of the service HOME, its binary and logs included:
 
 ```bash
 deploy/launchd/tk-server-job.sh uninstall
@@ -410,7 +411,8 @@ The rehearsal produced the unreachable client, the stopped service, the frozen `
 | Failed check | What to do |
 |---|---|
 | A client cannot reach the service | Its writes fail and nothing is queued. Fix the route, token or service. Do not remove `server` |
-| The service is down | Every client fails, naming the server. The watchdog starts it again within a minute; `$SVC/watchdog.log` has what it found. If it stays down, `$SVC/server.log` has why. If its job is not loaded, [start it](#stop-and-start-the-service). Adapters and `/mcp` sessions may need reopening (`ticket/reopen-hosted-tk-4085`) |
+| The service is down | Every client fails, naming the server. The watchdog starts it again within a minute; `$SVC/watchdog.log` has what it found. If it stays down, `$SVC/server.log` has why. If its job is not loaded, [start it](#stop-and-start-the-service). `tk serve` sessions reopen by themselves; a client connected to `/mcp` itself may need reopening |
+| The service is on an old version, or went down in an update | `$SVC/updater.log` says what was refused or put back, and why. If it says the server needs a person, `$SVC/bin/tk` is the previous binary and its job is loaded unless the line says otherwise: settle what `$SVC/server.log` shows, then [stop and start the service](#stop-and-start-the-service) |
 | `complete: false` | Reads miss tickets. `diagnostics` names the files; repair them in the store, and make no edits to those tickets meanwhile |
 | `maintenance.owner: false` | Another process holds the lock: `holder_pid` names it. End its session or job; the service takes over by itself |
 | `last_attempt` stops advancing | Look for a `server` line in the service HOME's config; remove it, then [stop and start the service](#stop-and-start-the-service) |
@@ -507,7 +509,7 @@ Not rehearsed: a release install, launchd jobs (rehearsed [later](#the-launchd-j
 2026-12-28, on Studio (macOS 27.2.1), by `TestServerLaunchdJobs`, with a label, HOME, store and port of its own. It is skipped unless asked for, since it loads real jobs:
 
 ```bash
-TK_LAUNCHD_TEST=1 go test ./cmd/ -run TestServerLaunchdJobs -v
+TK_LAUNCHD_TEST=1 go test ./cmd/ -run TestServerLaunchdJobs -v -timeout 30m
 ```
 
 launchd was deferring starts at the time, so these are recoveries from the real fault as well as from a job made to need one.
@@ -524,6 +526,19 @@ launchd was deferring starts at the time, so these are recoveries from the real 
 | Uninstall, twice | both jobs, their files and the server gone |
 
 The watchdog's own job avoids the deferral. In trials with throwaway jobs, launchd deferred `RunAtLoad`, `KeepAlive` set to `true` and `StartInterval`, for as long as was watched (up to 150 seconds), and started jobs that had `KeepAlive` with `PathState`, or `StartCalendarInterval`. The watchdog has both. Nothing watches the watchdog beyond that: if macOS came to defer those too, a stopped watchdog would stay stopped, and `launchctl print` on its label would show no `pid`.
+
+The updater's job was added on 2027-01-01 and rehearsed the same way, with releases served on loopback, four clients adding notes without pause, and one `tk serve` session and the CLI used after each update. The same run repeated the checks above.
+
+| Observation | Result |
+|---|---|
+| A release published, and nothing run by hand | installed at the next five-minute mark; the server was stopped and confirmed on the new version in 2 s |
+| A release whose server exits at once | put back after the two minutes it has to come up; 2 s later the previous version answered |
+| The next run after that | did nothing |
+| Notes the server acknowledged, 12,409 | all in the store, once each; the calls made while it was down failed |
+| The `tk serve` session and the CLI | worked after both |
+| The watchdog, with the server down for two minutes | did nothing; afterwards a killed server was answering after 7 s |
+
+Going back by hand, as in the README, was rehearsed the same day under a label of its own.
 
 Not rehearsed: a logout or restart of the Mac, and these jobs under the live label.
 
@@ -585,7 +600,7 @@ Counts come from one more run each way, with builds of the same two versions tha
 - **The store is still read in full about twice per write**, 116 reads for 53 notes. Reads by clients come from memory.
 - **Single ownership is not enforced against tk 8.15.0 and earlier.** Only the procedure removes them.
 - **Verification runs on the client**, in its checkout and under its own `verify_timeout`. The service records the result.
-- **MCP sessions do not survive a restart** (`ticket/reopen-hosted-tk-4085`).
+- **An MCP session does not survive a restart.** `tk serve` opens another by itself on the next call (`ticket/reopen-hosted-tk-4085`); a client connected to `/mcp` itself has to.
 - **`TK_STORE_ROOT` still gives a local store.** It never syncs.
 
 ### Production was not touched
@@ -600,4 +615,6 @@ Studio switched to the hosted service on 2026-12-28. Its server job was written 
 deploy/launchd/tk-server-job.sh install
 ```
 
-The hand-written definition and the one rendered with the default names were compared on 2026-12-28 and say the same, so this adds the watchdog and does not restart the server.
+The hand-written definition and the one rendered with the default names were compared on 2026-12-28 and said the same, so this added the watchdog and did not restart the server.
+
+Run the same command again to adopt the updater. The server's definition has changed since, to run `$SVC/bin/tk`, so this restarts the server once. First `brew upgrade ticket`, so that the binary it copies is a release after 8.19.0: those report their version, which an update is confirmed by, and the service then starts on the version it is meant to be on.

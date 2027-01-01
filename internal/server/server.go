@@ -22,6 +22,10 @@ import (
 // shutdownTimeout bounds how long a stop waits for in-flight requests.
 const shutdownTimeout = 10 * time.Second
 
+// versionHeader carries the running version on GET /healthz, where a caller
+// with no token, such as the updater in deploy/launchd, can read it.
+const versionHeader = "Tk-Version"
+
 // Listen opens addr, which must be a loopback IP and port: the service is
 // reached through a proxy on the same host and is never bound where another
 // machine can reach it directly.
@@ -112,6 +116,7 @@ func handler(a *api, clients *Clients) http.Handler {
 	mux := http.NewServeMux()
 	registerWeb(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(versionHeader, a.version)
 		w.Write([]byte("ok\n"))
 	})
 	apiMux := http.NewServeMux()

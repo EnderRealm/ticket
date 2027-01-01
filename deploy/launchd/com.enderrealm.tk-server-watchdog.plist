@@ -16,6 +16,7 @@
     <string>/bin/bash</string>
     <string>@SVC@/tk-server-watchdog.sh</string>
     <string>@LABEL@</string>
+    <string>@SVC@/updater-updating</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key>

@@ -6,7 +6,7 @@
   <key>Label</key><string>@LABEL@</string>
   <key>ProgramArguments</key>
   <array>
-    <string>@TK@</string>
+    <string>@SVC@/bin/tk</string>
     <string>server</string>
     <string>--listen</string><string>@LISTEN@</string>
     <string>--clients</string><string>@SVC@/.ticket/server-clients.yaml</string>
@@ -21,6 +21,10 @@
   <key>WorkingDirectory</key><string>@SVC@</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <!-- A stop lets requests in flight finish for 10 seconds, then the
+       maintenance cycle for 10 more. launchd kills what outlasts this, which
+       could be a write. -->
+  <key>ExitTimeOut</key><integer>30</integer>
   <key>StandardOutPath</key><string>@SVC@/server.log</string>
   <key>StandardErrorPath</key><string>@SVC@/server.log</string>
 </dict>

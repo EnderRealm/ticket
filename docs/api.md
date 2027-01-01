@@ -21,7 +21,8 @@ an action receipt, a test's or mark's `by`, a verdict row. A `source` argument i
 `400`, unless the caller is a [delegate](#delegates). `tk server` refuses to start with
 `TK_SOURCE` set, since the store would attribute every write to it instead.
 
-`GET /healthz` needs no token and carries no ticket data (`ok`).
+`GET /healthz` needs no token and carries no ticket data: the body is `ok`, and the `Tk-Version`
+header is the version that is running.
 
 ### The clients file
 

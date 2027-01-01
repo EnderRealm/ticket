@@ -984,7 +984,47 @@ Pick the new version from the `[Unreleased]` changelog entries against the lates
    - **GoReleaser** (`release --clean`), pinned to an exact version, builds darwin/linux binaries (amd64 + arm64) and publishes a GitHub release with archives + checksums
    - **Homebrew** tap updated in `EnderRealm/homebrew-tools`
 
+5. The tag also updates the live server. Within about five minutes of the release being published, the Studio installs it for `tk.enderrealm.com` and restarts the server. See [Releases on the live server](#releases-on-the-live-server).
+
 Required repository secrets: `GITHUB_TOKEN`, `TAP_GITHUB_TOKEN`.
+
+### Releases on the live server
+
+The Studio's `tk server` runs its own binary, `~/.tk-service/bin/tk`. A launchd job checks for a release every five minutes, verifies the archive against the release's `checksums.txt`, stops the server, which finishes the requests in flight, and starts it on the new binary. The update counts once the server answers and `GET /healthz` reports the new version in its `Tk-Version` header. If that does not happen within two minutes, the previous binary is put back and that release is not tried again. Fix it with a newer tag.
+
+Nothing else on the Studio changes: the `tk` CLI and the `tk serve` of every agent session run Homebrew's binary, which `brew upgrade ticket` updates as before. A `tk serve` session stays open through the restart; a call made while the server is down fails and says so, and the next one opens a new session by itself.
+
+On the Studio, from a checkout of this repository:
+
+```bash
+tail ~/.tk-service/updater.log                 # what was installed or refused, and why
+curl -sS -D - http://127.0.0.1:7600/healthz    # the version running
+deploy/launchd/tk-server-job.sh pause          # install nothing until resume
+deploy/launchd/tk-server-job.sh resume
+~/.tk-service/tk-server-updater.sh             # check now
+```
+
+A release updates only the binary. A change to anything in `deploy/launchd`, the updater included, reaches the Studio when `deploy/launchd/tk-server-job.sh install` is run there again.
+
+**Going back by hand**, when a release came up but is bad. `tk.previous` is the binary the last update replaced. Name the release being left in `updater-failed`, or the updater puts it straight back:
+
+```bash
+~/.tk-service/bin/tk.previous --version
+deploy/launchd/tk-server-job.sh pause &&
+  echo v8.20.0 >> ~/.tk-service/updater-failed    # the release being left
+launchctl bootout "gui/$(id -u)/com.enderrealm.tk-server"
+while launchctl print "gui/$(id -u)/com.enderrealm.tk-server" >/dev/null 2>&1; do sleep 1; done
+mv -f ~/.tk-service/bin/tk.previous ~/.tk-service/bin/tk
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.enderrealm.tk-server.plist"
+curl -sS --retry 30 --retry-delay 1 --retry-connrefused -D - http://127.0.0.1:7600/healthz
+deploy/launchd/tk-server-job.sh resume
+```
+
+If `bootstrap` fails with `Input/output error`, repeat it. For a version older than `tk.previous`, put the `tk` from that release's archive in its place first. The next newer tag is installed as usual.
+
+An older tk can take over the store the newer one wrote as long as it has every feature in `required_features` of the store's `catalog.yaml`. An update never adds one; only `tk activate` does. A tk that lacks one still starts, answers `/healthz` and reads, but refuses every write, so do not go back past a release that added a feature since activated, and never below 8.6.0, since earlier versions do not check (see [Compatibility](#namespaces-root-and-the-catalog)). A field an older tk does not know is kept when it writes the ticket. A new status is not: an older tk refuses to write a ticket that holds one it does not know. A release that changes what is written to the store should say in `CHANGELOG.md` how far back the server can go.
+
+**Different versions.** The server and its clients may be on different releases. 8.17.0 and 8.19.0 clients work against a newer server, and a newer client against an 8.17.0 server (create, edit, note, list, query, verify and `tk serve`). An argument or operation the server does not know is refused with an error, never ignored, so a client that is ahead fails only where it uses something new. A `tk serve` session offers the tools the server had when the session started; a new session shows the new ones.
 
 ### Monitoring & Debugging Releases
 

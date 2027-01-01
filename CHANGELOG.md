@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+- The Studio's tk server installs each new release by itself. `deploy/launchd/tk-server-job.sh install` adds a third launchd job, which checks for a release every five minutes, verifies its checksum, and restarts the server on it. A release that does not come up and report its version is replaced by the previous binary and not tried again. `tk-server-job.sh pause` and `resume` stop and restart updates, and `updater.log` in the service HOME says what was installed or refused and why. README.md, "Releases on the live server", has the details and how to go back.
+- `GET /healthz` names the running version in a `Tk-Version` header.
+
+### Changed
+- The launchd server job runs its own binary, `bin/tk` in the service HOME, so the server and the `tk` CLI can be on different versions. `tk-server-job.sh install` copies it from Homebrew's tk the first time, and restarts the server once because its definition changed.
+- The server's launchd job has 30 seconds to stop before it is killed, which outlasts the 20 a stop can take, and the watchdog leaves the server alone during an update.
+
 ### Fixed
 - In hosted mode, `tk serve` no longer fails the first tool call after a tk server restart with `EOF`. It sent the call on a kept-alive connection the stopped server had closed; each request now goes on a connection of its own. A call the server may have run is still reported as an error and never sent again.
 

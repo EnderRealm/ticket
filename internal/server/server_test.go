@@ -174,6 +174,9 @@ func start(t *testing.T, root string, ms *ticket.MultiStore, options ...Option) 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz: %d", resp.StatusCode)
 	}
+	if got := resp.Header.Get(versionHeader); got != "test" {
+		t.Errorf("GET /healthz: %s = %q, want the version served", versionHeader, got)
+	}
 	return &running{url: "http://" + ln.Addr().String(), live: live, stop: stop}
 }
 
