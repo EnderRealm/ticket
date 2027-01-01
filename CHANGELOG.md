@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [8.19.0] - 2027-01-01
 
 ### Changed
 - `tk verify` and `ticket_verify` refuse a verify line carrying shell syntax outside quotes (`&&`, `||`, `|`, `;`, `$(`, a command-position `!`, a leading `~`) whatever its program, naming the syntax and the fix. Commands still run as argv with no shell, so `cd sub && go test ./...` would otherwise run macOS's `/usr/bin/cd` and pass with no test run. A line that relied on passing such text to an already-permitted program now needs it quoted: `find . -name x -exec rm {} ';'`, not a bare `;`.
