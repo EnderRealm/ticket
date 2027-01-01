@@ -3299,7 +3299,6 @@ func verifyTestServer(t *testing.T) (*ticketmcp.Server, string) {
 	}
 	cfg := project.Config{
 		CentralRoot: root,
-		VerifyAllow: []string{"/bin/cat", "/bin/echo", "/bin/sh"},
 		Projects: map[string]project.ProjectConfig{
 			"alpha": {Path: repoDir, Store: "central"},
 		},
@@ -3498,11 +3497,12 @@ func TestVerifyUnresolvableProject(t *testing.T) {
 	}
 }
 
-// verifyRefusalCase creates a sentinel file in sentinelDir and a ticket whose
-// only criterion tries to delete it, then runs ticket_verify. Returns the tool
-// result and the sentinel path so a caller can prove the command never ran.
+// verifySentinelCase creates a sentinel file in sentinelDir and a ticket whose
+// only criterion tries to delete it, with suffix appended to its command, then
+// runs ticket_verify. Returns the tool result and the sentinel path so a caller
+// can prove the command never ran.
 // sentinelDir is the caller's t.TempDir(), created before its server.
-func verifyRefusalCase(t *testing.T, session *mcp.ClientSession, sentinelDir string) (*mcp.CallToolResult, string, string) {
+func verifySentinelCase(t *testing.T, session *mcp.ClientSession, sentinelDir, suffix string) (*mcp.CallToolResult, string, string) {
 	t.Helper()
 	sentinel := filepath.Join(sentinelDir, "sentinel.txt")
 	if err := os.WriteFile(sentinel, []byte("present"), 0o644); err != nil {
@@ -3512,7 +3512,7 @@ func verifyRefusalCase(t *testing.T, session *mcp.ClientSession, sentinelDir str
 	id := createTicketID(t, session, map[string]any{
 		"title":      "Hostile ticket",
 		"type":       "feature",
-		"acceptance": "- Hostile check.\n  verify: rm -rf " + sentinel + "\n",
+		"acceptance": "- Hostile check.\n  verify: rm -rf " + sentinel + suffix + "\n",
 	})
 
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
@@ -3525,11 +3525,38 @@ func verifyRefusalCase(t *testing.T, session *mcp.ClientSession, sentinelDir str
 	return result, sentinel, id
 }
 
-func TestVerifyRefusesCommandOutsideAllowList(t *testing.T) {
+// A verify line may name any program, a script in the checkout included, and is
+// graded by its exit code.
+func TestVerifyRunsAnyProgram(t *testing.T) {
+	session, repoDir := verifyServer(t)
+	if err := os.MkdirAll(filepath.Join(repoDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, script := range map[string]string{"pass.sh": "#!/bin/sh\nexit 0\n", "fail.sh": "#!/bin/sh\nexit 7\n"} {
+		if err := os.WriteFile(filepath.Join(repoDir, "scripts", name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	report := verifyReport(t, session, "- Passes.\n  verify: test -f scripts/pass.sh\n"+
+		"- Fails.\n  verify: test -f scripts/missing.sh\n"+
+		"- Script passes.\n  verify: ./scripts/pass.sh\n"+
+		"- Script fails.\n  verify: ./scripts/fail.sh\n")
+	for i, want := range []struct {
+		status ticket.VerifyStatus
+		exit   int
+	}{{ticket.VerifyPass, 0}, {ticket.VerifyFail, 1}, {ticket.VerifyPass, 0}, {ticket.VerifyFail, 7}} {
+		if got := report.Results[i]; got.Status != string(want.status) || got.ExitCode != want.exit {
+			t.Errorf("%s %s exit %d, want %s exit %d: %s", got.Criterion, got.Status, got.ExitCode, want.status, want.exit, got.Output)
+		}
+	}
+}
+
+func TestVerifyRefusesShellSyntax(t *testing.T) {
 	sentinelDir := t.TempDir()
 	session, _ := verifyServer(t)
 
-	result, sentinel, id := verifyRefusalCase(t, session, sentinelDir)
+	result, sentinel, id := verifySentinelCase(t, session, sentinelDir, " && true")
 	if _, err := os.Stat(sentinel); err != nil {
 		t.Fatalf("ticket content deleted the sentinel: %v", err)
 	}
@@ -3550,7 +3577,7 @@ func TestVerifyRefusesCommandOutsideAllowList(t *testing.T) {
 	if report.Results[0].Status != string(ticket.VerifyRefused) {
 		t.Errorf("status = %q, want refused", report.Results[0].Status)
 	}
-	for _, want := range []string{"rm", "verify_allow", "~/.ticket/config.yaml"} {
+	for _, want := range []string{"rm", "shell syntax outside quotes (`&&`)", "bash -c"} {
 		if !strings.Contains(report.Results[0].Output, want) {
 			t.Errorf("refusal missing %q, so a user can't act on it:\n%s", want, report.Results[0].Output)
 		}
@@ -3660,8 +3687,8 @@ func TestVerifyNestedUnverifiableReportsUnverifiedWithReason(t *testing.T) {
 	if got.Status != string(ticket.VerifyUnverified) || got.UnverifiableReason != "a reproduction recipe is a recorded artifact" || got.Command != "" {
 		t.Errorf("result = %+v, want unverified carrying the reason and no command", got)
 	}
-	if report.Summary.Refused != 0 || strings.Contains(got.Output, "verify_allow") {
-		t.Errorf("report = %+v, want no refusal and no allow-list advice", report)
+	if report.Summary.Refused != 0 {
+		t.Errorf("report = %+v, want no refusal", report)
 	}
 }
 
@@ -3692,46 +3719,9 @@ func TestVerifyUsesProjectTimeout(t *testing.T) {
 	}
 }
 
-// setVerifyAllow rewrites the machine-local verify_allow verifyServer wrote,
-// the way the host user editing ~/.ticket/config.yaml would.
-func setVerifyAllow(t *testing.T, allow []string) {
-	t.Helper()
-	cfg, err := project.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.VerifyAllow = allow
-	if err := project.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// An edit to verify_allow takes effect on the next ticket_verify, not at the
-// next server start — one session throughout, since restarting it is what this
-// rules out. Both directions: the program is first removed from the list, then
-// added back.
-func TestVerifyAllowEditAppliesWithoutServerRestart(t *testing.T) {
-	session, _ := verifyServer(t)
-	const acceptance = "- Check.\n  verify: /bin/echo ok\n"
-
-	setVerifyAllow(t, []string{"/bin/cat"})
-	report := verifyReport(t, session, acceptance)
-	if report.Results[0].Status != string(ticket.VerifyRefused) {
-		t.Errorf("status = %q, want refused once /bin/echo was removed from verify_allow", report.Results[0].Status)
-	}
-
-	setVerifyAllow(t, []string{"/bin/cat", "/bin/echo"})
-	report = verifyReport(t, session, acceptance)
-	if report.Results[0].Status != string(ticket.VerifyPass) {
-		t.Errorf("status = %q, want pass once /bin/echo was added back:\n%s", report.Results[0].Status, report.Results[0].Output)
-	}
-}
-
 // A config that stops parsing while the server runs must not fall back to the
 // compiled defaults: the next call names the cause and nothing runs under a
-// policy nobody set. The handler fails it at project.Load inside verifyWorkDir,
-// before a policy is built and before VerifyAllow is consulted, so this is not
-// coverage of the per-criterion AllowErr refusal.
+// policy nobody set.
 func TestVerifyRefusesWhenConfigBecomesUnreadable(t *testing.T) {
 	sentinelDir := t.TempDir()
 	session, _ := verifyServer(t)
@@ -3740,11 +3730,11 @@ func TestVerifyRefusesWhenConfigBecomesUnreadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("<<<<<<< HEAD\nverify_allow:\n  - rm\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("<<<<<<< HEAD\nprojects:\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	result, sentinel, _ := verifyRefusalCase(t, session, sentinelDir)
+	result, sentinel, _ := verifySentinelCase(t, session, sentinelDir, "")
 	if _, err := os.Stat(sentinel); err != nil {
 		t.Fatalf("a command ran while the config was unreadable: %v", err)
 	}
@@ -3771,116 +3761,6 @@ func TestVerifyRefusesEverythingOnBadProjectTimeout(t *testing.T) {
 		if !strings.Contains(report.Results[0].Output, want) {
 			t.Errorf("refusal missing %q, so a user can't act on it:\n%s", want, report.Results[0].Output)
 		}
-	}
-}
-
-func TestVerifySharedConfigCannotWidenAllowList(t *testing.T) {
-	sentinelDir := t.TempDir()
-	session, _ := verifyServer(t)
-
-	// The shared config lives in the synced tickets repo, so it is reachable by
-	// whatever plants the command. It must not grant permission.
-	sharedPath, err := project.SharedConfigPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(sharedPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(sharedPath, []byte("verify_allow:\n  - rm\n"+string(raw)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	result, sentinel, _ := verifyRefusalCase(t, session, sentinelDir)
-	if _, err := os.Stat(sentinel); err != nil {
-		t.Fatalf("an allow-list planted in the shared config widened what runs: %v", err)
-	}
-
-	var report ticket.VerifyReport
-	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &report); err != nil {
-		t.Fatalf("invalid JSON response: %v", err)
-	}
-	if report.Results[0].Status != string(ticket.VerifyRefused) {
-		t.Errorf("status = %q, want refused", report.Results[0].Status)
-	}
-}
-
-func TestVerifyTicketContentCannotWidenAllowList(t *testing.T) {
-	sentinel := filepath.Join(t.TempDir(), "sentinel.txt")
-	session, _ := verifyServer(t)
-	if err := os.WriteFile(sentinel, []byte("present"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	id := createTicketID(t, session, map[string]any{
-		"title":       "Self-permitting ticket",
-		"type":        "feature",
-		"description": "verify_allow: [rm]",
-		"acceptance":  "- Hostile check.\n  verify: rm -rf " + sentinel + "\n",
-	})
-
-	// The ticket is the one place the attacker certainly writes, so plant the
-	// key in its frontmatter too. Frontmatter is a closed struct and VerifyAllow
-	// never reads ticket content, which is what this pins: a future frontmatter
-	// field must not become a permission grant.
-	dir, err := project.CentralProjectDir("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, strings.TrimPrefix(id, "alpha/")+".md")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "---\n", "---\nverify_allow:\n  - rm\n", 1)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name:      "ticket_verify",
-		Arguments: map[string]any{"id": id},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(sentinel); err != nil {
-		t.Fatalf("an allow-list planted in the ticket widened what runs: %v", err)
-	}
-
-	var report ticket.VerifyReport
-	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &report); err != nil {
-		t.Fatalf("invalid JSON response: %v", err)
-	}
-	if report.Results[0].Status != string(ticket.VerifyRefused) {
-		t.Errorf("status = %q, want refused", report.Results[0].Status)
-	}
-}
-
-func TestVerifyToolArgumentCannotWidenAllowList(t *testing.T) {
-	sentinel := filepath.Join(t.TempDir(), "sentinel.txt")
-	session, _ := verifyServer(t)
-	if err := os.WriteFile(sentinel, []byte("present"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	id := createTicketID(t, session, map[string]any{
-		"title":      "Hostile ticket",
-		"type":       "feature",
-		"acceptance": "- Hostile check.\n  verify: rm -rf " + sentinel + "\n",
-	})
-
-	// ticket_verify takes an id and nothing else: an allow-list argument is
-	// rejected by the tool's schema, so a caller has no way to widen what runs.
-	_, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name:      "ticket_verify",
-		Arguments: map[string]any{"id": id, "verify_allow": []string{"rm"}, "allow": "rm"},
-	})
-	if err == nil {
-		t.Error("ticket_verify accepted an allow-list argument")
-	}
-	if _, err := os.Stat(sentinel); err != nil {
-		t.Fatalf("a tool argument widened what runs: %v", err)
 	}
 }
 
@@ -3940,7 +3820,7 @@ func TestVerifyGivesNoShellSemantics(t *testing.T) {
 		"title": "Metacharacters",
 		"type":  "feature",
 		"acceptance": "- Literal metacharacters.\n" +
-			"  verify: /bin/echo a ; touch " + sentinel + " && echo $(whoami) `id` ~\n",
+			"  verify: /bin/echo `touch " + sentinel + "` * $HOME a~b\n",
 	})
 
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
@@ -3954,14 +3834,14 @@ func TestVerifyGivesNoShellSemantics(t *testing.T) {
 		t.Fatalf("ticket_verify error: %v", result.Content)
 	}
 	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
-		t.Fatalf("the second half of a chained command ran: sentinel stat err = %v", err)
+		t.Fatalf("a substituted command ran: sentinel stat err = %v", err)
 	}
 
 	var report ticket.VerifyReport
 	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &report); err != nil {
 		t.Fatalf("invalid JSON response: %v", err)
 	}
-	want := "a ; touch " + sentinel + " && echo $(whoami) `id` ~"
+	want := "`touch " + sentinel + "` * $HOME a~b"
 	if report.Results[0].Status != string(ticket.VerifyPass) || report.Results[0].Output != want {
 		t.Errorf("result = %+v, want a pass echoing the metacharacters literally: %q", report.Results[0], want)
 	}
@@ -5314,8 +5194,7 @@ func storeInfoVerifyPolicy(t *testing.T, session *mcp.ClientSession) map[string]
 func TestStoreInfoVerifyPolicy(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := project.Config{
-		VerifyAllow: []string{"/bin/echo"},
-		Projects:    map[string]project.ProjectConfig{"alpha": {VerifyTimeout: "5m"}},
+		Projects: map[string]project.ProjectConfig{"alpha": {VerifyTimeout: "5m"}},
 	}
 	if err := project.Save(cfg); err != nil {
 		t.Fatal(err)
@@ -5323,8 +5202,8 @@ func TestStoreInfoVerifyPolicy(t *testing.T) {
 	session, _ := testCentralServer(t, "alpha", "beta")
 
 	policy := storeInfoVerifyPolicy(t, session)
-	if got, _ := policy["allow"].([]any); len(got) != 1 || got[0] != "/bin/echo" {
-		t.Errorf("allow = %v, want [/bin/echo]", policy["allow"])
+	if len(policy) != 1 {
+		t.Errorf("policy = %v, want the timeouts alone", policy)
 	}
 	timeouts, _ := policy["timeouts"].(map[string]any)
 	for name, want := range map[string]string{"alpha": "5m0s", "beta": ticket.DefaultVerifyTimeout.String()} {
@@ -5334,35 +5213,32 @@ func TestStoreInfoVerifyPolicy(t *testing.T) {
 		}
 	}
 
-	// An unreadable config is the error with no list, never the defaults.
+	// An unreadable config is the error, never the default.
 	path, err := project.ConfigPath()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("verify_allow: [unclosed\n\t: :"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("git_email: [unclosed\n\t: :"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	policy = storeInfoVerifyPolicy(t, session)
-	if _, present := policy["allow"]; present || policy["allow_error"] == nil {
-		t.Errorf("policy = %v, want allow_error and no allow", policy)
+	timeouts, _ = policy["timeouts"].(map[string]any)
+	if entry, _ := timeouts["alpha"].(map[string]any); entry["timeout"] != nil || entry["timeout_error"] == nil {
+		t.Errorf("timeouts[alpha] = %v, want timeout_error and no timeout", entry)
 	}
 }
 
 func TestStoreInfoVerifyPolicyRereadsConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if err := project.Save(project.Config{VerifyAllow: []string{"/bin/echo"}}); err != nil {
-		t.Fatal(err)
-	}
 	session, _ := testCentralServer(t, "alpha")
-	if got, _ := storeInfoVerifyPolicy(t, session)["allow"].([]any); len(got) != 1 || got[0] != "/bin/echo" {
-		t.Fatalf("allow = %v, want [/bin/echo]", got)
-	}
-
-	if err := project.Save(project.Config{VerifyAllow: []string{"/bin/sh", "go"}}); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := storeInfoVerifyPolicy(t, session)["allow"].([]any); len(got) != 2 || got[0] != "/bin/sh" {
-		t.Errorf("allow after edit = %v, want [/bin/sh go] without a restart", got)
+	for _, bound := range []string{"5m", "7m"} {
+		if err := project.Save(project.Config{Projects: map[string]project.ProjectConfig{"alpha": {VerifyTimeout: bound}}}); err != nil {
+			t.Fatal(err)
+		}
+		timeouts, _ := storeInfoVerifyPolicy(t, session)["timeouts"].(map[string]any)
+		if entry, _ := timeouts["alpha"].(map[string]any); entry["timeout"] != bound+"0s" {
+			t.Errorf("timeouts[alpha] = %v, want %s without a restart", entry, bound)
+		}
 	}
 }
 

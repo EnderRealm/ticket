@@ -22,10 +22,6 @@ const (
 	// pkg/ticket and internal/mcp resolve config directly and never see cobra's
 	// flags, and the env is the lever a harness has over a subprocess it spawns.
 	StoreRootEnv = "TK_STORE_ROOT"
-
-	// nullTag is yaml.v3's resolved short tag for an explicit null scalar —
-	// a bare `key:`, `~` or `null`. The package does not export it.
-	nullTag = "!!null"
 )
 
 // Config stores tk project configuration (merged view of local + shared).
@@ -46,11 +42,6 @@ type Config struct {
 	// config.
 	Server          string `yaml:"server,omitempty" json:"server,omitempty"`
 	ServerTokenFile string `yaml:"server_token_file,omitempty" json:"server_token_file,omitempty"`
-	// VerifyAllow: read it via project.VerifyAllow(). The value here is the merged
-	// one, whose local half is the override root's config under TK_STORE_ROOT, and
-	// it exists for Save's round-trip only — never as a read path, because the list
-	// decides which programs run as the machine owner.
-	VerifyAllow VerifyAllowList `yaml:"verify_allow,omitempty" json:"verify_allow,omitempty"`
 	// JournalDefaultsMigrated marks that MigrateJournalDefaults has run. It is a
 	// shared-config field, alongside the auto_link/auto_close it decides, so the
 	// one-time flip travels with the store instead of re-running on every machine
@@ -58,73 +49,6 @@ type Config struct {
 	JournalDefaultsMigrated bool                     `yaml:"journal_defaults_migrated,omitempty" json:"journal_defaults_migrated,omitempty"`
 	Projects                map[string]ProjectConfig `yaml:"projects"`
 }
-
-// UnmarshalYAML decodes a config, then recovers the one distinction the yaml
-// decoder erases on its own. yaml.v3 resolves an explicit null before it
-// consults a field's Unmarshaler, so a bare `verify_allow:` — and `~`, and
-// `null` — decodes to the same nil slice an absent key does, which VerifyAllow
-// reads as unset and answers with the defaults. That fails the allow-list open
-// on a reasonable spelling of "allow nothing": a written key is intent to
-// refuse everything and must not collapse into absent. The raw node is the only
-// thing left that tells the two apart.
-func (cfg *Config) UnmarshalYAML(value *yaml.Node) error {
-	type plainConfig Config // sheds this method, so Decode does not recurse
-	var plain plainConfig
-	if err := value.Decode(&plain); err != nil {
-		return err
-	}
-	*cfg = Config(plain)
-
-	if cfg.VerifyAllow == nil && value.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(value.Content); i += 2 {
-			if value.Content[i].Value == "verify_allow" {
-				if value.Content[i+1].ShortTag() == nullTag {
-					cfg.VerifyAllow = VerifyAllowList{}
-				}
-				break
-			}
-		}
-	}
-	return nil
-}
-
-// VerifyAllowList is the verify_allow setting. Absent and present-but-empty
-// mean different things — fall back to the default, versus refuse everything —
-// so it defines IsZero rather than letting omitempty collapse them: a save
-// round-trip (project registration, for one) must not turn a user's explicit
-// `verify_allow: []` back into an unset key, which would silently restore the
-// defaults.
-type VerifyAllowList []string
-
-// IsZero reports whether omitempty should drop the field. Only an absent list
-// is dropped.
-func (l VerifyAllowList) IsZero() bool { return l == nil }
-
-// defaultVerifyAllow is the argv[0] allow-list used when local config sets no
-// verify_allow: the ordinary test runners. Allow-listing a program is not a
-// claim that it is safe — it trusts whoever can write a verify line with
-// everything that program can do, including the forms that reach outside the
-// repo:
-//
-//   - `go run pkg@version` and `go install pkg@version` fetch and execute a
-//     remote module.
-//   - `cargo install <crate>` fetches a remote crate and executes its build.rs
-//     at build time.
-//   - `make -f <file>` (or `make -C <dir>`) runs recipes from a file the
-//     command line names rather than the repo's Makefile.
-//
-// All are reachable here; `go test` is the primary use case and cannot be
-// dropped over them. Shells and general-purpose language interpreters are
-// absent because they make that reach unconditional and buy nothing back:
-// `sh -c` or `python3 -c` runs whatever string the ticket supplied. swift is
-// absent for that reason and not as a build driver — `swift -e '<code>'` runs
-// arbitrary Swift with the full standard library, so a Swift project wanting
-// `swift test` adds swift to verify_allow deliberately, accepting that a verify
-// line can then run any Swift the ticket names. npm, pnpm and yarn are absent
-// because `npm exec`, `pnpm dlx` and `yarn dlx` fetch and run an arbitrary
-// remote package as a documented feature, so a JS project that adds one back is
-// opting into a verify line being able to run any package on the registry.
-var defaultVerifyAllow = []string{"go", "make", "cargo", "pytest"}
 
 // ProjectConfig stores per-project settings.
 type ProjectConfig struct {
@@ -314,10 +238,6 @@ func localConfigName() string {
 // config, which TK_STORE_ROOT never relocates. Only the controls that must
 // answer to the machine owner rather than to whoever set the environment use
 // it directly; everything else goes through ConfigPath.
-//
-// verify_allow is the one setting read from it: it decides which programs run
-// as the machine owner, so it may not come from a root whoever set the variable
-// owns.
 func homeConfigPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -430,45 +350,6 @@ func LocalConfigError() error {
 	return err
 }
 
-// VerifyAllow returns the argv[0] allow-list a ticket's verify commands are
-// checked against, plus the error that made it unreadable. It reads
-// ~/.ticket/config.yaml directly rather than the merged config on purpose: the
-// shared config lives inside the synced tickets repo, so whatever can push a
-// malicious verify command there could widen the list meant to refuse it in
-// the same push.
-//
-// It reads the home path directly rather than ConfigPath for the same reason:
-// TK_STORE_ROOT deliberately does not move this one setting. The override root
-// belongs to whoever set the variable — a harness, or an agent — so relocating
-// the allow-list there would let a sandbox widen it (`verify_allow: [sh]`), and
-// a fresh sandbox with no config at all would silently restore the defaults
-// over a list the machine owner had narrowed. The allow-list always comes from
-// the machine owner's own config, so a sandbox can neither widen nor narrow it.
-//
-// Three states are kept apart so the control fails closed. A local config that
-// cannot be read or parsed — partial write, merge conflict markers, bad
-// permissions — returns an empty list and the error, so nothing runs and the
-// refusal can say why rather than silently restoring defaults over a list the
-// user had narrowed. A `verify_allow` that is present but empty returns empty,
-// which is how a user refuses everything. Only a genuinely absent key falls
-// back to defaultVerifyAllow.
-func VerifyAllow() ([]string, error) {
-	path, err := homeConfigPath()
-	if err != nil {
-		return []string{}, err
-	}
-	local, err := loadFile(path)
-	if err != nil {
-		return []string{}, err
-	}
-	if local.VerifyAllow == nil {
-		// A copy: a caller appending within capacity would otherwise rewrite the
-		// process-wide default of a security control.
-		return slices.Clone(defaultVerifyAllow), nil
-	}
-	return local.VerifyAllow, nil
-}
-
 // VerifyTimeout returns the bound a project's verify commands run under, and
 // the error a set-but-unusable value is. A project that is absent, or that sets
 // no verify_timeout, returns 0 — no per-project bound, so RunVerify applies
@@ -483,13 +364,7 @@ func VerifyAllow() ([]string, error) {
 //
 // The value is taken from the merged config's project entry, which mergeConfigs
 // fills from the local half alone: a verify_timeout in the shared config is
-// ignored, on the same terms as verify_allow.
-//
-// Reading the merged config means TK_STORE_ROOT relocates this key exactly as
-// it relocates `path`, rather than pinning it to the home config the way
-// verify_allow is pinned. That is the right seam: the bound decides how long an
-// already-allow-listed program runs, not what runs, so whoever sets the
-// override gains no program the right to run.
+// ignored. TK_STORE_ROOT relocates this key exactly as it relocates `path`.
 func VerifyTimeout(cfg Config, name string) (time.Duration, error) {
 	p, ok := cfg.Projects[name]
 	if !ok || p.VerifyTimeout == "" {
@@ -613,7 +488,6 @@ func mergeConfigs(local, shared Config) Config {
 		GitName:      local.GitName,
 		DefaultStore: local.DefaultStore,
 		SyncInterval: local.SyncInterval,
-		VerifyAllow:  local.VerifyAllow,
 
 		Server:          local.Server,
 		ServerTokenFile: local.ServerTokenFile,
@@ -665,7 +539,6 @@ func saveLocal(cfg Config, hasShared bool) error {
 		GitName:      cfg.GitName,
 		DefaultStore: cfg.DefaultStore,
 		SyncInterval: cfg.SyncInterval,
-		VerifyAllow:  cfg.VerifyAllow,
 
 		Server:          cfg.Server,
 		ServerTokenFile: cfg.ServerTokenFile,

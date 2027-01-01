@@ -1,11 +1,9 @@
 # Verify policy
 
 `tk verify <id>` and the `ticket_verify` MCP tool run the commands a ticket's
-acceptance criteria declare. A verify command is content: agents write ticket
-bodies, and bodies replicate to every machine over the shared store's git
-remote. This page is the policy that keeps that content from becoming
-arbitrary code execution. `tk verify --help` covers the flags and criterion
-syntax; the README's
+acceptance criteria declare. This page is the policy a run follows: where
+commands run, what may run, and for how long. `tk verify --help` covers the
+flags and criterion syntax; the README's
 [Verifiable Acceptance Criteria](../README.md#verifiable-acceptance-criteria)
 section has the full reference, including the record format and the MCP tools.
 
@@ -33,49 +31,44 @@ resolve to a registered checkout here is refused, never falling back to the
 ticket's own. Remove the field (`--set implementation=`) to verify in the
 ticket's own checkout again.
 
-## No shell
+## What may run
 
-Commands are execed as argv and never through a shell: quotes group
-arguments, and everything else (`;`, `|`, `&&`, `$()`, backticks, `~`) is
-literal text handed to the program.
+Any program, as the user who runs verify: a name on tk's `PATH`, an absolute
+path, or a script in the checkout such as `./scripts/check.sh`. Whoever can
+write a ticket body can therefore run any program as that user. A `verify_allow`
+key left in `~/.ticket/config.yaml` is ignored.
+
+Commands are execed as argv and never through a shell: quotes group arguments,
+and everything else (`$HOME`, `*`, `>`, backticks) is literal text handed to
+the program. A command that cannot be split into arguments is refused with the
+reason.
+
+A line carrying `&&`, `||`, `|`, `;`, `$(`, a `!` in command position or a
+token-leading `~` outside quotes is refused without running, whatever its
+program, and the refusal names the syntax and the fix: write one program
+invocation, quote text meant literally, or move the logic into a script or a
+quoted `bash -c '…'`. With no shell the line could not do what it says, and
+`cd sub && go test ./...` would pass with no test run, because macOS's
+`/usr/bin/cd` ignores the extra words and exits 0. A first word ending in `:`,
+such as `manual:`, is a label rather than a program and is refused too.
 
 Commands run one at a time, in criterion order. Criteria whose commands parse
 to the same argv, however each is quoted, share one run: the command is execed
 once per verification, and every criterion naming it reports that run's status,
 exit code and output. Nothing is reused between verifications.
 
-## `verify_allow`
-
-A command runs only if its program — the first word — exactly matches an entry
-in `verify_allow` in `~/.ticket/config.yaml`; anything else is refused without
-running. Only that machine-local file grants permission: the shared
-central-store config, ticket content and MCP arguments cannot, so an agent can
-never widen the list itself. `TK_STORE_ROOT` does not move it either. An empty
-`verify_allow` refuses everything, and so does a local config that cannot be
-parsed.
-
-The default, when the key is absent, is `go`, `make`, `cargo`, `pytest`.
-
-Listing a program trusts whoever writes verify lines with everything that
-program can do — including `go run pkg@version`, `go install pkg@version`,
-`cargo install <crate>` and `make -f <file>`, which run code from outside the
-repo. Shells and interpreters are absent from the default. `swift` is not in
-it because `swift -e <code>` runs arbitrary Swift, so a Swift project adds
-`swift` to `verify_allow` itself to get `swift test` back.
-
 ## Launcher prefix
 
 `tk verify --launcher <word>`, repeated once per argv word, execs each command
 as that prefix followed by the command's own argv — `sudo -n -u <agent user> -H
 env -i …`, say — so the command runs with the launcher's privileges while tk
-reads the store and `verify_allow` with its own. The prefix is the caller's
-and is trusted like `--dir`: it is checked against nothing. `verify_allow` is
-still checked against the criterion's own program before the prefix is added,
-so a prefix cannot make a refused command run, even when its own program is
-listed. It is a command-line flag only: `ticket_verify` has no argument for
-it, because a model calling the tool must never choose a uid or a wrapper, and
-no ticket field or config key supplies one. `--check` reports the argv a run
-would exec, prefix included.
+reads the store and its config with its own. The prefix is the caller's and is
+trusted like `--dir`: it is checked against nothing. The criterion's own
+command is still checked before the prefix is added, so a prefix cannot make a
+refused command run. It is a command-line flag only: `ticket_verify` has no
+argument for it, because a model calling the tool must never choose a uid or a
+wrapper, and no ticket field or config key supplies one. `--check` reports the
+argv a run would exec, prefix included.
 
 A launcher changes how a run is stopped. A command under sudo runs as a user
 tk cannot signal, and sudo cannot relay SIGKILL, so on timeout or cancellation
@@ -95,26 +88,25 @@ Each command is bounded by `verify_timeout` under the project in
 bound that was applied and whether it came from `verify_timeout` or from the
 default.
 
-It is machine-local like `verify_allow` — the bound is a property of the
-machine and the suite, not of a ticket that syncs to every machine — and a
+It is machine-local — the bound is a property of the machine and the suite,
+not of a ticket that syncs to every machine — and a
 value that is not a positive duration refuses every verify command in that
 project rather than falling back to the default.
 
 ## When settings are read
 
-`verify_allow`, `verify_timeout` and `verify_checkouts` are read from
-`~/.ticket/config.yaml` at the start of every run,
-by `tk verify` and by `tk serve` alike, so an edit applies to the next run with
+`verify_timeout` and `verify_checkouts` are read from `~/.ticket/config.yaml`
+at the start of every run, by `tk verify` and by `tk serve` alike, so an edit applies to the next run with
 no server restart. The staleness that does bite is a `tk serve` process older
 than the build that introduced a setting: a binary predating `verify_timeout`
 applies the 120s it was built with however current the config is, so restart
 the server after upgrading.
 
-`tk verify --policy` prints the first two as they would be enforced right now — the
-allow-list and the resolved project's `verify_timeout` (120s when unset) — so
-verify lines can be written against it; `--json` for a script.
-`ticket_store_info` returns the same as `verify_policy`. An unreadable config is
-reported as the error with no list, never as the defaults.
+`tk verify --policy` prints the resolved project's `verify_timeout` (120s when
+unset) as it would be enforced right now, so verify lines can be written
+against it; `--json` for a script. `ticket_store_info` returns every project's
+as `verify_policy`. An unreadable config is reported as the error, never as the
+default.
 
 ## Results and output
 
@@ -152,10 +144,9 @@ commands are, before the first of them.
 project's configured checkout, a further checkout `verify_checkouts` names for
 the project, or a linked git worktree of either, refuses anything else before
 running, and always records. An MCP caller's arguments are shaped by
-ticket content, and a sandboxed client with no shell would gain reach it does
-not otherwise have; a CLI caller already has a shell and can run anything
-anywhere, so `--dir` is used as given and widens nothing for it. Nothing widens
-`verify_allow`.
+ticket content; a CLI caller already has a shell and can run anything
+anywhere, so `--dir` is used as given and widens nothing for it. Either decides
+where a command starts, not what it can reach.
 
 `verify_checkouts` is a list of absolute paths under the project in
 `~/.ticket/config.yaml`, beside its `path`:

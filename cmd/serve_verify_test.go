@@ -70,11 +70,7 @@ func serveStopsVerificationProcessGroup(t *testing.T, mode string) {
 	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(project.StoreRootEnv, "")
-	// Save the test host's policy before setting the isolated store root.
 	if err := os.Unsetenv(project.StoreRootEnv); err != nil {
-		t.Fatal(err)
-	}
-	if err := project.Save(project.Config{VerifyAllow: []string{executable}}); err != nil {
 		t.Fatal(err)
 	}
 	root, dir := t.TempDir(), t.TempDir()

@@ -316,27 +316,23 @@ func TestVerifyDirRefusals(t *testing.T) {
 }
 
 func TestVerifyDirKeepsTheProjectsPolicy(t *testing.T) {
-	// The worktree moves where the commands run; the allow-list and the bound
-	// are still the project's, from machine-local config.
+	// The worktree moves where the commands run; the bound is still the
+	// project's, from machine-local config.
 	session, repoDir := verifyServer(t)
 	worktree := verifyWorktree(t, repoDir)
 	setVerifyTimeout(t, "200ms")
 	id := createTicketID(t, session, map[string]any{
 		"title": "Policy in a worktree",
 		"type":  "feature",
-		"acceptance": "- Not permitted.\n  verify: /usr/bin/true\n" +
-			"- Slow.\n  verify: /bin/sh -c 'sleep 3'\n" +
+		"acceptance": "- Slow.\n  verify: /bin/sh -c 'sleep 3'\n" +
 			"- No shell.\n  verify: /bin/echo a; /bin/cat marker\n",
 	})
 	report := verifyReportArgs(t, session, map[string]any{"id": id, "dir": worktree})
-	if report.Results[0].Status != string(ticket.VerifyRefused) || !strings.Contains(report.Results[0].Output, "verify_allow") {
-		t.Errorf("allow-list did not apply in the worktree: %+v", report.Results[0])
+	if report.Results[0].Status != string(ticket.VerifyFail) || !strings.Contains(report.Results[0].Output, "timed out after 200ms") {
+		t.Errorf("project timeout did not apply in the worktree: %+v", report.Results[0])
 	}
-	if report.Results[1].Status != string(ticket.VerifyFail) || !strings.Contains(report.Results[1].Output, "timed out after 200ms") {
-		t.Errorf("project timeout did not apply in the worktree: %+v", report.Results[1])
-	}
-	if report.Results[2].Status != string(ticket.VerifyPass) || report.Results[2].Output != "a; /bin/cat marker" {
-		t.Errorf("shell semantics appeared in the worktree: %+v", report.Results[2])
+	if report.Results[1].Status != string(ticket.VerifyRefused) || !strings.Contains(report.Results[1].Output, "shell syntax outside quotes (`;`)") {
+		t.Errorf("shell syntax was not refused in the worktree: %+v", report.Results[1])
 	}
 }
 

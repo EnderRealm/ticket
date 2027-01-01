@@ -27,7 +27,7 @@ func limit(t *testing.T, vc *VerifyContext, name string) VerifyLimit {
 func TestRunVerifyReportsExecutionContext(t *testing.T) {
 	dir := t.TempDir()
 	criteria := []Criterion{{Text: "reports nofile", Command: "/bin/sh -c 'ulimit -S -n; ulimit -H -n'"}}
-	results, vc, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, nil)
+	results, vc, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestRunVerifyReportsExecutionContext(t *testing.T) {
 func TestRunVerifyContextIsMeasuredThroughTheLauncher(t *testing.T) {
 	launcher := []string{"/bin/sh", "-c", `ulimit -S -n 77; exec "$@"`, "launcher"}
 	criteria := []Criterion{{Text: "nofile", Command: "/bin/sh -c 'ulimit -S -n'"}}
-	results, vc, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{Allow: testAllow}, launcher)
+	results, vc, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{}, launcher)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -93,11 +93,11 @@ func TestRunVerifyNoContextWhenNoCommandRuns(t *testing.T) {
 	marker := filepath.Join(dir, "launched")
 	launcher := []string{"/bin/sh", "-c", `touch "$0"; exec "$@"`, marker}
 	criteria := []Criterion{
-		{Text: "refused", Command: "/usr/bin/true"},
+		{Text: "refused", Command: "cd . && true"},
 		{Text: "judged"},
 		{Text: "waiting", Test: true, TestText: "look", Command: "/bin/echo never"},
 	}
-	_, vc, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, launcher)
+	_, vc, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{}, launcher)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestRunVerifyProbeFailureDoesNotFailTheRun(t *testing.T) {
 	// it is handed exits 3.
 	launcher := []string{"/bin/sh", "-c", `if [ "$1" = -c ]; then echo nope; exit 3; fi; exec "$0" "$@"`}
 	criteria := []Criterion{{Text: "echoes", Command: "/bin/echo ok"}}
-	results, vc, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{Allow: testAllow}, launcher)
+	results, vc, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{}, launcher)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestRunVerifyKeepsFullOutputOfAFailure(t *testing.T) {
 		{Text: "noisy failure", Command: `/bin/sh -c 'i=0; while [ $i -lt 1000 ]; do echo "line $i"; i=$((i+1)); done; exit 3'`},
 		{Text: "pass", Command: "/bin/echo ok"},
 	}
-	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}

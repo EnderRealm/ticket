@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,7 +142,7 @@ func TestHostedMCPVerifyLocality(t *testing.T) {
 	if resolved, err := filepath.EvalSymlinks(worktree); err == nil {
 		worktree = resolved
 	}
-	alice := f.client("alice-token", map[string]string{"alpha": main}, project.Config{VerifyAllow: []string{"touch", "sh"}})
+	alice := f.client("alice-token", map[string]string{"alpha": main}, project.Config{Projects: map[string]project.ProjectConfig{"alpha": {VerifyTimeout: "90s"}}})
 	adapter, stderr := adapterSession(t, alice, main)
 
 	// The adapter offers exactly the tools a local tk serve offers, each
@@ -184,12 +183,12 @@ func TestHostedMCPVerifyLocality(t *testing.T) {
 	// ticket_store_info reports the policy runs here enforce.
 	var info struct {
 		VerifyPolicy struct {
-			Allow []string `json:"allow"`
+			Timeouts map[string]ticket.VerifyTimeoutReport `json:"timeouts"`
 		} `json:"verify_policy"`
 		CentralRoot string `json:"central_root"`
 	}
 	toolObject(t, adapter, "ticket_store_info", nil, &info)
-	if !slices.Equal(info.VerifyPolicy.Allow, []string{"touch", "sh"}) || info.CentralRoot != f.root {
+	if info.VerifyPolicy.Timeouts["alpha"].Timeout != "1m30s" || info.CentralRoot != f.root {
 		t.Errorf("ticket_store_info through the adapter: %+v", info)
 	}
 
@@ -426,7 +425,7 @@ func TestHostedAdapterReconnects(t *testing.T) {
 	// A bare ID resolved outside the first session's project is ambiguous.
 	f.seed("beta", &ticket.Ticket{ID: "alpha-r001", Title: "Beta's namesake"})
 	main := checkout(t, "alice alpha")
-	adapter, stderr := adapterSession(t, f.client("alice-token", map[string]string{"alpha": main}, project.Config{VerifyAllow: []string{"touch"}}), main)
+	adapter, stderr := adapterSession(t, f.client("alice-token", map[string]string{"alpha": main}, project.Config{}), main)
 
 	read := func(when string) {
 		t.Helper()

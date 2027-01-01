@@ -283,12 +283,6 @@ func TestBodySectionsClosingHeadingDropsText(t *testing.T) {
 	}
 }
 
-// testAllow is the allow-list the library tests run under: absolute paths to
-// stock binaries, plus /bin/sh for the cases that need a controlled exit code.
-// Permitting a shell is a user decision the allow-list makes explicit; the
-// commands still reach it as argv, never as a shell string.
-var testAllow = []string{"/bin/echo", "/bin/cat", "/bin/sh"}
-
 func TestRunVerify(t *testing.T) {
 	criteria := []Criterion{
 		{Text: "passes", Command: "/bin/sh -c 'exit 0'"},
@@ -297,7 +291,7 @@ func TestRunVerify(t *testing.T) {
 		{Text: "no command"},
 	}
 
-	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -352,7 +346,7 @@ func TestRunVerifySharedCommandRunsOnce(t *testing.T) {
 		// Quoted differently, the same argv.
 		{Text: "third", Command: strings.Replace(command, "/bin/sh -c", `"/bin/sh"   '-c'`, 1)},
 	}
-	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -382,7 +376,7 @@ func TestRunVerifyDistinctCommandsEachRunInOrder(t *testing.T) {
 		{Text: "two again", Command: script + `a "b c"`},
 		{Text: "one argument", Command: script + `"a b c"`},
 	}
-	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -420,7 +414,7 @@ func TestRunVerifySharedFailureFailsEveryCriterion(t *testing.T) {
 			dir := t.TempDir()
 			command := countingCommand(tc.then)
 			criteria := []Criterion{{Text: "first", Command: command}, {Text: "second", Command: command}}
-			results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow, Timeout: tc.timeout}, nil)
+			results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Timeout: tc.timeout}, nil)
 			if err != nil {
 				t.Fatalf("RunVerify: %v", err)
 			}
@@ -443,9 +437,9 @@ func TestRunVerifySharedFailureFailsEveryCriterion(t *testing.T) {
 
 func TestRunVerifySharedRefusalRefusesEveryCriterion(t *testing.T) {
 	dir := t.TempDir()
-	command := countingCommand("exit 0")
+	command := countingCommand("exit 0") + " && true"
 	criteria := []Criterion{{Text: "first", Command: command}, {Text: "second", Command: command}}
-	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: []string{"go"}}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -464,7 +458,7 @@ func TestRunVerifySecondVerificationRunsAgain(t *testing.T) {
 	command := countingCommand("exit 0")
 	criteria := []Criterion{{Text: "first", Command: command}, {Text: "second", Command: command}}
 	for want := 1; want <= 2; want++ {
-		if _, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, nil); err != nil {
+		if _, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{}, nil); err != nil {
 			t.Fatalf("RunVerify: %v", err)
 		}
 		if n := commandRuns(t, dir); n != want {
@@ -474,8 +468,8 @@ func TestRunVerifySecondVerificationRunsAgain(t *testing.T) {
 }
 
 // TestRunVerifyUnverifiableReasonNeverRuns pins that an unverifiable reason is
-// data: it takes the unverified path with no command, and prose shaped like an
-// allow-listed command executes nothing.
+// data: it takes the unverified path with no command, and prose shaped like a
+// command executes nothing.
 func TestRunVerifyUnverifiableReasonNeverRuns(t *testing.T) {
 	dir := t.TempDir()
 	sentinel := filepath.Join(dir, "sentinel.txt")
@@ -485,7 +479,7 @@ func TestRunVerifyUnverifiableReasonNeverRuns(t *testing.T) {
 		Unverifiable:       true,
 		UnverifiableReason: "/bin/sh -c 'touch " + sentinel + "'",
 	}}
-	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -513,7 +507,7 @@ func TestRunVerifyNestedUnverifiableIsUnverified(t *testing.T) {
 	sentinel := filepath.Join(dir, "sentinel.txt")
 	criteria := ParseCriteria("- Recipe recorded.\n  verify: unverifiable: /bin/sh -c 'touch " + sentinel + "'")
 
-	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -540,7 +534,7 @@ func TestRunVerifyRunsInDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "in dir", Command: "/bin/cat marker.txt"}}, dir, VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "in dir", Command: "/bin/cat marker.txt"}}, dir, VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -551,7 +545,7 @@ func TestRunVerifyRunsInDir(t *testing.T) {
 
 func TestRunVerifyMissingDir(t *testing.T) {
 	criteria := []Criterion{{Text: "passes", Command: "/bin/echo ok"}}
-	if _, _, err := RunVerify(context.Background(), criteria, filepath.Join(t.TempDir(), "gone"), VerifyPolicy{Allow: testAllow}, nil); err == nil {
+	if _, _, err := RunVerify(context.Background(), criteria, filepath.Join(t.TempDir(), "gone"), VerifyPolicy{}, nil); err == nil {
 		t.Error("RunVerify should error once when the directory doesn't exist")
 	}
 }
@@ -560,7 +554,7 @@ func TestRunVerifyHonorsCallerContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	results, _, err := RunVerify(ctx, []Criterion{{Text: "passes", Command: "/bin/echo ok"}}, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(ctx, []Criterion{{Text: "passes", Command: "/bin/echo ok"}}, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -570,7 +564,7 @@ func TestRunVerifyHonorsCallerContext(t *testing.T) {
 }
 
 func TestRunVerifyTimeout(t *testing.T) {
-	policy := VerifyPolicy{Allow: testAllow, Timeout: 50 * time.Millisecond}
+	policy := VerifyPolicy{Timeout: 50 * time.Millisecond}
 	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "hangs", Command: "/bin/sh -c 'sleep 5'"}}, t.TempDir(), policy, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
@@ -623,7 +617,7 @@ func TestRunVerifyCallerDeadlineIsNotTheVerifyBound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
-	results, _, err := RunVerify(ctx, []Criterion{{Text: "hangs", Command: "/bin/sh -c 'sleep 5'"}}, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(ctx, []Criterion{{Text: "hangs", Command: "/bin/sh -c 'sleep 5'"}}, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -645,7 +639,7 @@ func TestRunVerifyCallerDeadlineIsNotTheVerifyBound(t *testing.T) {
 // not lose it. The command's output is capped before the note is appended
 // rather than after, so no amount of it can push the note past the cut.
 func TestRunVerifyTimeoutNoteSurvivesChattyCommand(t *testing.T) {
-	policy := VerifyPolicy{Allow: testAllow, Timeout: 300 * time.Millisecond}
+	policy := VerifyPolicy{Timeout: 300 * time.Millisecond}
 	// ~100KB on stdout, then a hang past the bound. exec so the kill closes the
 	// output pipe at once rather than after verifyWaitDelay.
 	cmd := "/bin/sh -c 'i=0; while [ $i -lt 2000 ]; do echo 0123456789012345678901234567890123456789012345678; i=$((i+1)); done; exec sleep 5'"
@@ -665,7 +659,7 @@ func TestRunVerifyTimeoutNoteSurvivesChattyCommand(t *testing.T) {
 // code, with no timeout note — the scaled-down form of a suite that outlives
 // the 120s default, which is the whole point of the key.
 func TestRunVerifyWithinConfiguredTimeout(t *testing.T) {
-	policy := VerifyPolicy{Allow: testAllow, Timeout: 5 * time.Second}
+	policy := VerifyPolicy{Timeout: 5 * time.Second}
 	criteria := []Criterion{
 		{Text: "slow pass", Command: "/bin/sh -c 'sleep 0.3'"},
 		{Text: "slow fail", Command: "/bin/sh -c 'sleep 0.3; exit 3'"},
@@ -693,7 +687,7 @@ func TestRunVerifyNonPositiveTimeoutUsesDefault(t *testing.T) {
 	// API; taking it literally would build an already-expired context and record
 	// the command as "timed out after -5m0s".
 	for _, timeout := range []time.Duration{0, -5 * time.Minute} {
-		results, _, err := RunVerify(context.Background(), []Criterion{{Text: "quick", Command: "/bin/echo ok"}}, t.TempDir(), VerifyPolicy{Allow: testAllow, Timeout: timeout}, nil)
+		results, _, err := RunVerify(context.Background(), []Criterion{{Text: "quick", Command: "/bin/echo ok"}}, t.TempDir(), VerifyPolicy{Timeout: timeout}, nil)
 		if err != nil {
 			t.Fatalf("RunVerify: %v", err)
 		}
@@ -707,10 +701,9 @@ func TestRunVerifyRefusesEverythingWhenTimeoutIsUnreadable(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "marker.txt")
 
-	// An allow-listed command: a bad bound must refuse it too, rather than
+	// A runnable command: a bad bound must refuse it too, rather than
 	// falling back to the default the project deliberately moved away from.
 	policy := VerifyPolicy{
-		Allow:      testAllow,
 		TimeoutErr: errors.New(`projects.village2.verify_timeout "soon" is not a positive duration`),
 	}
 	criteria := []Criterion{{Text: "writes a marker", Command: "/bin/sh -c 'touch " + marker + "'"}}
@@ -735,7 +728,7 @@ func TestRunVerifyCapsOutputToItsTail(t *testing.T) {
 	// A long suite prints its startup chatter first and the failing test last;
 	// the cap has to keep the end, and say how much of the head it dropped.
 	cmd := "/bin/sh -c 'yes x | head -c 20000; echo; echo FAIL: TestTheOneThatBroke; exit 1'"
-	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "noisy", Command: cmd}}, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "noisy", Command: cmd}}, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -1007,48 +1000,16 @@ func TestNewVerifyReportRefusalIsNotOK(t *testing.T) {
 	}
 }
 
-func TestRunVerifyRefusesCommandOutsideAllowList(t *testing.T) {
-	dir := t.TempDir()
-	sentinel := filepath.Join(dir, "sentinel.txt")
-	if err := os.WriteFile(sentinel, []byte("present"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	criteria := []Criterion{{Text: "hostile", Command: "rm -rf " + sentinel}}
-	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: []string{"go"}}, nil)
-	if err != nil {
-		t.Fatalf("RunVerify: %v", err)
-	}
-
-	if _, err := os.Stat(sentinel); err != nil {
-		t.Fatalf("refused command still deleted the sentinel: %v", err)
-	}
-	if results[0].Status != VerifyRefused {
-		t.Errorf("status = %q, want refused", results[0].Status)
-	}
-	for _, want := range []string{"rm", "verify_allow", "~/.ticket/config.yaml"} {
-		if !strings.Contains(results[0].Output, want) {
-			t.Errorf("refusal missing %q, so a user can't act on it:\n%s", want, results[0].Output)
-		}
-	}
-}
-
-// A first token ending in ":" is a label, not a program: adding it to
-// verify_allow would have tk try to exec it, so the refusal must not say to,
-// and names the test line as the shape the author meant.
-func TestRunVerifyRefusalOfLabelDoesNotAdviseAllowList(t *testing.T) {
-	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "labelled", Command: "manual: read the diff"}}, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+// A first token ending in ":" is a label, not a program, so it is refused
+// naming the test line as the shape the author meant.
+func TestRunVerifyRefusesLabel(t *testing.T) {
+	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "labelled", Command: "manual: read the diff"}}, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
 	out := results[0].Output
 	if results[0].Status != VerifyRefused {
 		t.Fatalf("status = %q, want refused", results[0].Status)
-	}
-	for _, unwanted := range []string{"add \"manual:\"", "To permit it", "verify_allow"} {
-		if strings.Contains(out, unwanted) {
-			t.Errorf("refusal advises allow-listing a label (%q):\n%s", unwanted, out)
-		}
 	}
 	for _, want := range []string{"\"manual:\" is not a program", "test: <what to look at>", "command: manual: read the diff"} {
 		if !strings.Contains(out, want) {
@@ -1057,58 +1018,27 @@ func TestRunVerifyRefusalOfLabelDoesNotAdviseAllowList(t *testing.T) {
 	}
 }
 
-func TestRunVerifyRefusesEverythingWhenAllowListIsUnreadable(t *testing.T) {
-	dir := t.TempDir()
-	sentinel := filepath.Join(dir, "sentinel.txt")
-	if err := os.WriteFile(sentinel, []byte("present"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// An unreadable local config yields an empty list, not the defaults: `go`
-	// must be refused, and the refusal must say why rather than claiming the
-	// user left it off a list they never got to write.
-	criteria := []Criterion{{Text: "hostile", Command: "go run example.com/x@latest"}}
-	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: []string{}, AllowErr: errors.New("parsing config.yaml: mapping values are not allowed")}, nil)
-	if err != nil {
-		t.Fatalf("RunVerify: %v", err)
-	}
-	if results[0].Status != VerifyRefused {
-		t.Fatalf("status = %q, want refused", results[0].Status)
-	}
-	if !strings.Contains(results[0].Output, "could not be read") || !strings.Contains(results[0].Output, "mapping values") {
-		t.Errorf("refusal should name the unreadable config as the cause:\n%s", results[0].Output)
-	}
-	// Editing verify_allow in a file that does not parse leaves the user stuck.
-	if !strings.Contains(results[0].Output, "repair") {
-		t.Errorf("refusal should tell the user to repair the config:\n%s", results[0].Output)
-	}
-	if strings.Contains(results[0].Output, "add \"go\"") {
-		t.Errorf("refusal advises adding to a list it just said cannot be read:\n%s", results[0].Output)
-	}
-}
-
 // TestVerifyCheckSharesRefusalWithRun holds CheckVerify to RunVerify over every
 // refusal path: where a run refuses or leaves a criterion unverified, the check
 // reports the identical result, and where a run executes the command — pass or
 // fail — the check reports runnable.
 func TestVerifyCheckSharesRefusalWithRun(t *testing.T) {
-	allowed := VerifyPolicy{Allow: testAllow}
 	for _, tc := range []struct {
 		name     string
 		command  string
 		policy   VerifyPolicy
 		runnable bool
 	}{
-		{"passes", "/bin/sh -c 'exit 0'", allowed, true},
-		{"fails", "/bin/sh -c 'exit 3'", allowed, true},
-		{"not allowed", "/usr/bin/true", allowed, false},
-		{"label", "manual: read the diff", allowed, false},
-		{"untokenizable", "/bin/sh -c 'exit 0", allowed, false},
-		{"whitespace", "   ", allowed, false},
-		{"no command", "", allowed, false},
-		{"bad timeout", "/bin/sh -c 'exit 0'", VerifyPolicy{Allow: testAllow, TimeoutErr: errors.New(`verify_timeout "soon" is not a duration`)}, false},
-		{"unreadable allow-list", "/bin/sh -c 'exit 0'", VerifyPolicy{Allow: []string{}, AllowErr: errors.New("parsing config.yaml: mapping values are not allowed")}, false},
-		{"control characters", "/usr/bin/true \x1b[2J", allowed, false},
+		{"passes", "/bin/sh -c 'exit 0'", VerifyPolicy{}, true},
+		{"fails", "/bin/sh -c 'exit 3'", VerifyPolicy{}, true},
+		{"any program", "/usr/bin/true", VerifyPolicy{}, true},
+		{"shell syntax", "cd . && true", VerifyPolicy{}, false},
+		{"label", "manual: read the diff", VerifyPolicy{}, false},
+		{"untokenizable", "/bin/sh -c 'exit 0", VerifyPolicy{}, false},
+		{"whitespace", "   ", VerifyPolicy{}, false},
+		{"no command", "", VerifyPolicy{}, false},
+		{"bad timeout", "/bin/sh -c 'exit 0'", VerifyPolicy{TimeoutErr: errors.New(`verify_timeout "soon" is not a duration`)}, false},
+		{"control characters", "/usr/bin/true \x1b[2J; true", VerifyPolicy{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			criteria := []Criterion{{Text: "criterion \x1b[31m" + tc.name, Command: tc.command}}
@@ -1145,8 +1075,8 @@ func TestVerifyStripsControlCharactersFromEchoedCommand(t *testing.T) {
 	// ParseCriteria rules out a newline, but an ANSI escape survives it and
 	// would let a command repaint the operator's terminal at the moment they
 	// are asked to judge the refusal.
-	command := "\x1b[2J\x1b[1;32mPASS\x1b[0m"
-	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "spoofs", Command: command}}, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	command := "\x1b[2J\x1b[1;32mPASS\x1b[0m;"
+	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "spoofs", Command: command}}, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -1170,11 +1100,11 @@ func TestVerifyStripsControlCharactersFromCriterionText(t *testing.T) {
 	// unverifiable reason is written the same way and prints on that same line.
 	criteria := []Criterion{
 		{Text: "\x1b[1A\x1b[2KPASS (exit 0) all good", Command: "/bin/echo ok"},
-		{Text: "refused \x1b[2Jspoof", Command: "rm -rf /"},
+		{Text: "refused \x1b[2Jspoof", Command: "/bin/echo a | /bin/cat"},
 		{Text: "unverified ‮special"},
 		{Text: "hand-checked", Unverifiable: true, UnverifiableReason: "\x1b[2Jspoof"},
 	}
-	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -1199,7 +1129,7 @@ func TestVerifyKeepsTabsButNotLineBreaksInCriterionText(t *testing.T) {
 	// line break is different: the record is one line per criterion, so an
 	// embedded one would forge extra record lines.
 	criteria := []Criterion{{Text: "column\tone\ttwo"}, {Text: "forged\n- PASS (exit 0): nothing"}}
-	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -1221,50 +1151,22 @@ func TestVerifyKeepsTabsButNotLineBreaksInCriterionText(t *testing.T) {
 	}
 }
 
-func TestRunVerifyAllowListIsExactNotBasename(t *testing.T) {
-	dir := t.TempDir()
-	evil := filepath.Join(dir, "go")
-	if err := os.WriteFile(evil, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	criteria := []Criterion{{Text: "impostor", Command: evil + " test ./..."}}
-	results, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: []string{"go"}}, nil)
-	if err != nil {
-		t.Fatalf("RunVerify: %v", err)
-	}
-	if results[0].Status != VerifyRefused {
-		t.Errorf("status = %q, want refused: an entry of %q must not admit %q", results[0].Status, "go", evil)
-	}
-}
-
 func TestRunVerifyGivesNoShellSemantics(t *testing.T) {
-	dir := t.TempDir()
-	sentinel := filepath.Join(dir, "sentinel.txt")
-
-	// Every metacharacter here is inert without a shell: the whole tail is
-	// argument text for /bin/echo, and the chained touch never runs.
-	command := "/bin/echo a ; touch " + sentinel + " && echo $(whoami) `id` ~ *"
-	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "metacharacters", Command: command}}, dir, VerifyPolicy{Allow: testAllow}, nil)
+	// What is not refused as shell syntax is inert without a shell: it reaches
+	// /bin/echo as argument text.
+	command := "/bin/echo `id` * $HOME a~b > out.txt"
+	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "metacharacters", Command: command}}, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
-
-	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
-		t.Fatalf("the second half of a chained command ran: sentinel stat err = %v", err)
-	}
-	if results[0].Status != VerifyPass {
-		t.Fatalf("result = %+v, want a pass", results[0])
-	}
-	want := "a ; touch " + sentinel + " && echo $(whoami) `id` ~ *"
-	if results[0].Output != want {
-		t.Errorf("output = %q, want the metacharacters echoed back literally: %q", results[0].Output, want)
+	if want := strings.TrimPrefix(command, "/bin/echo "); results[0].Status != VerifyPass || results[0].Output != want {
+		t.Errorf("result = %+v, want the metacharacters echoed back literally: %q", results[0], want)
 	}
 }
 
 func TestRunVerifyQuotingGroupsArguments(t *testing.T) {
 	criteria := []Criterion{{Text: "quoted", Command: `/bin/echo -n 'one arg' "two  args"`}}
-	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -1275,7 +1177,7 @@ func TestRunVerifyQuotingGroupsArguments(t *testing.T) {
 
 func TestRunVerifyRefusesUnterminatedQuote(t *testing.T) {
 	criteria := []Criterion{{Text: "malformed", Command: `/bin/echo 'unterminated`}}
-	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -1420,7 +1322,7 @@ func TestUnparsedAcceptanceWarning(t *testing.T) {
 
 // Detection follows tokenizeCommand's quote semantics: shell syntax a quoted
 // `bash -c '…'` argument carries is for the shell that program starts, so it
-// is not reported, while the same syntax unquoted is passed literally.
+// is not reported, while the same syntax unquoted is.
 func TestShellSyntaxIgnoresQuoted(t *testing.T) {
 	quoted := []string{
 		`bash -c 'a && b | c'`,
@@ -1486,7 +1388,7 @@ func TestShellSyntaxIgnoresQuoted(t *testing.T) {
 		t.Fatalf("ShellSyntaxCriteria = %+v, want the one shell-form command naming &&", found)
 	}
 	w := ShellSyntaxWarning("proj/tk-0001", found)
-	for _, want := range []string{"proj/tk-0001", `"cd x && true"`, "`&&`", "no shell", "ticket_edit", "## Acceptance Criteria"} {
+	for _, want := range []string{"proj/tk-0001", `"cd x && true"`, "`&&`", "no shell", "refuses such a line", "ticket_edit", "## Acceptance Criteria"} {
 		if !strings.Contains(w, want) {
 			t.Errorf("warning %q does not name %q", w, want)
 		}
@@ -1496,12 +1398,11 @@ func TestShellSyntaxIgnoresQuoted(t *testing.T) {
 	}
 }
 
-// A shell-form line is refused on its first word, but the remedy the plain
-// refusal gives — allow-list that word — would exec it with the syntax as
-// literal arguments, so the refusal names the syntax instead.
+// A shell-form line is refused whatever its program, naming the syntax and the
+// fix, with the command last.
 func TestVerifyRefusalNamesShellConstruct(t *testing.T) {
 	criteria := []Criterion{{Text: "shell form", Command: "cd x && true"}}
-	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -1509,34 +1410,22 @@ func TestVerifyRefusalNamesShellConstruct(t *testing.T) {
 	if results[0].Status != VerifyRefused {
 		t.Fatalf("status = %q, want refused", results[0].Status)
 	}
-	for _, want := range []string{"`&&`", "no shell", "would not make this line runnable", "command: cd x && true"} {
+	for _, want := range []string{"`&&`", "no shell", "one program invocation", "quoted `bash -c"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("refusal missing %q:\n%s", want, out)
-		}
-	}
-	for _, unwanted := range []string{"To permit it", `add "cd" to the verify_allow list`} {
-		if strings.Contains(out, unwanted) {
-			t.Errorf("refusal advises allow-listing the first word (%q):\n%s", unwanted, out)
 		}
 	}
 	if !strings.HasSuffix(out, "command: cd x && true") {
 		t.Errorf("refusal does not end with the command:\n%s", out)
 	}
-	// CheckVerify shares the decision, so it reports the same refusal.
-	if checked := CheckVerify(criteria, VerifyPolicy{Allow: testAllow}, nil); checked[0].Output != out {
-		t.Errorf("CheckVerify output differs from RunVerify:\n%s\n---\n%s", checked[0].Output, out)
-	}
 
-	// `test ! -f x` runs as written once `test` is allowed, so its refusal keeps
-	// the allow-list remedy that would make it runnable.
-	results, _, err = RunVerify(context.Background(), []Criterion{{Text: "negated test", Command: "test ! -f x"}}, t.TempDir(), VerifyPolicy{Allow: testAllow}, nil)
+	// `!` outside command position is the program's own argument, so the line
+	// runs as written.
+	results, _, err = RunVerify(context.Background(), []Criterion{{Text: "negated test", Command: "test ! -f x"}}, t.TempDir(), VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
-	if results[0].Status != VerifyRefused {
-		t.Fatalf("status = %q, want refused", results[0].Status)
-	}
-	if out := results[0].Output; !strings.Contains(out, `To permit it, add "test" to the verify_allow list`) || strings.Contains(out, "shell syntax") {
-		t.Errorf("refusal of `test ! -f x` lost the allow-list remedy:\n%s", out)
+	if results[0].Status != VerifyPass {
+		t.Errorf("result = %+v, want `test ! -f x` run and passed", results[0])
 	}
 }

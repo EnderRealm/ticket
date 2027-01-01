@@ -497,306 +497,36 @@ func TestSharedConfigExclusions(t *testing.T) {
 	}
 }
 
-func TestVerifyAllowDefaultsWhenUnset(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-
-	got, err := VerifyAllow()
-	if err != nil {
-		t.Fatalf("VerifyAllow: %v", err)
-	}
-	// Spelled out rather than compared to defaultVerifyAllow: widening what a
-	// ticket may run by default has to be a deliberate edit in two places.
-	want := []string{"go", "make", "cargo", "pytest"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("VerifyAllow() = %q, want the built-in default %q", got, want)
-	}
-
-	// The default slice itself must not escape: a caller appending within
-	// capacity or writing an element would edit it for the whole process.
-	got[0] = "sh"
-	if defaultVerifyAllow[0] != "go" {
-		t.Errorf("defaultVerifyAllow = %q, want it unchanged by a caller writing to the returned slice", defaultVerifyAllow)
-	}
-}
-
-func TestVerifyAllowFailsClosedOnUnreadableConfig(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	localPath, _ := ConfigPath()
-	os.MkdirAll(filepath.Dir(localPath), 0o755)
-	// A half-synced or conflicted local config must not silently restore the
-	// defaults over a list the user had narrowed.
-	if err := os.WriteFile(localPath, []byte("<<<<<<< HEAD\nverify_allow:\n  - make\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := VerifyAllow()
-	if err == nil {
-		t.Error("VerifyAllow() returned no error for an unparseable local config")
-	}
-	if len(got) != 0 {
-		t.Errorf("VerifyAllow() = %q, want an empty list when the local config cannot be read", got)
-	}
-}
-
-// Nothing caches the list: every call reads ~/.ticket/config.yaml, so an edit
-// takes effect on the next verify run rather than at the next `tk serve`
-// start. Both directions, because a program removed from the list matters more
-// than one added — a stale reader would keep running what the owner revoked.
-func TestVerifyAllowRereadsConfigOnEveryCall(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	localPath, _ := ConfigPath()
-	os.MkdirAll(filepath.Dir(localPath), 0o755)
-	if err := os.WriteFile(localPath, []byte("verify_allow:\n  - go\n  - make\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got, err := VerifyAllow()
-	if err != nil {
-		t.Fatalf("VerifyAllow: %v", err)
-	}
-	if !slices.Equal(got, []string{"go", "make"}) {
-		t.Fatalf("VerifyAllow() = %q, want [go make]", got)
-	}
-
-	// make removed, pytest added, in the same edit.
-	if err := os.WriteFile(localPath, []byte("verify_allow:\n  - go\n  - pytest\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got, err = VerifyAllow()
-	if err != nil {
-		t.Fatalf("VerifyAllow: %v", err)
-	}
-	if !slices.Equal(got, []string{"go", "pytest"}) {
-		t.Errorf("VerifyAllow() = %q after an edit, want [go pytest] read from the file as it stands now", got)
-	}
-}
-
-func TestVerifyAllowExplicitEmptyRefusesEverything(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	localPath, _ := ConfigPath()
-	os.MkdirAll(filepath.Dir(localPath), 0o755)
-	if err := os.WriteFile(localPath, []byte("verify_allow: []\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := VerifyAllow()
-	if err != nil {
-		t.Fatalf("VerifyAllow: %v", err)
-	}
-	if len(got) != 0 {
-		t.Errorf("VerifyAllow() = %q, want an empty list: an explicit empty verify_allow refuses everything", got)
-	}
-
-	// A save round-trip (project registration, for one) must not drop the key
-	// and hand the defaults back.
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if err := Save(cfg); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	got, err = VerifyAllow()
-	if err != nil {
-		t.Fatalf("VerifyAllow: %v", err)
-	}
-	if len(got) != 0 {
-		t.Errorf("VerifyAllow() = %q after a round-trip, want the explicit empty list preserved", got)
-	}
-}
-
-// TestVerifyAllowBareKeyRefusesEverything covers the spelling yaml resolves to
-// null. `verify_allow:` with no value is a written key, so it means refuse
-// everything exactly as `verify_allow: []` does — reading it as unset would
-// hand the defaults back to someone who had just locked the machine down.
-func TestVerifyAllowBareKeyRefusesEverything(t *testing.T) {
-	for _, spelling := range []string{"verify_allow:\n", "verify_allow: ~\n", "verify_allow: null\n"} {
-		t.Run(spelling, func(t *testing.T) {
+// verify_allow listed the programs a verify command could name. Machines still
+// carry the key, in whatever shape, so it has to read as an ignored key rather
+// than an error: every command loads this file before doing anything else.
+func TestConfigIgnoresLegacyVerifyAllow(t *testing.T) {
+	for _, key := range []string{
+		"",
+		"verify_allow:\n",
+		"verify_allow: ~\n",
+		"verify_allow: []\n",
+		"verify_allow: [go, make]\n",
+		"verify_allow: go\n",
+		"verify_allow: {go: true}\n",
+	} {
+		t.Run(key, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
-
 			localPath, _ := ConfigPath()
 			os.MkdirAll(filepath.Dir(localPath), 0o755)
-			if err := os.WriteFile(localPath, []byte(spelling), 0o644); err != nil {
+			if err := os.WriteFile(localPath, []byte(key+"projects:\n  warp:\n    path: /repo/warp\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 
-			got, err := VerifyAllow()
-			if err != nil {
-				t.Fatalf("VerifyAllow: %v", err)
-			}
-			if len(got) != 0 {
-				t.Errorf("VerifyAllow() = %q, want an empty list: a valueless verify_allow refuses everything", got)
-			}
-
-			// The meaning must survive a save round-trip (project registration,
-			// for one). Normalizing the key to `[]` on disk is fine; restoring
-			// the defaults is not.
 			cfg, err := Load()
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if err := Save(cfg); err != nil {
-				t.Fatalf("Save: %v", err)
-			}
-			got, err = VerifyAllow()
-			if err != nil {
-				t.Fatalf("VerifyAllow: %v", err)
-			}
-			if len(got) != 0 {
-				t.Errorf("VerifyAllow() = %q after a round-trip, want the refusal preserved", got)
+			if got := cfg.Projects["warp"].Path; got != "/repo/warp" {
+				t.Errorf("warp path = %q, want /repo/warp", got)
 			}
 		})
-	}
-}
-
-// TestVerifyAllowAbsentKeySurvivesSave holds the other half of the three-state
-// design: an unconfigured machine must round-trip to an absent key, not to the
-// empty list that refuses everything.
-func TestVerifyAllowAbsentKeySurvivesSave(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	centralRoot := filepath.Join(home, "central")
-	os.MkdirAll(centralRoot, 0o755)
-
-	if err := Save(Config{CentralRoot: centralRoot}); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.VerifyAllow != nil {
-		t.Fatalf("merged verify_allow = %q, want it absent", cfg.VerifyAllow)
-	}
-	if err := Save(cfg); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-
-	localPath, _ := ConfigPath()
-	raw, err := os.ReadFile(localPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "verify_allow") {
-		t.Errorf("local config gained a verify_allow key:\n%s", raw)
-	}
-
-	got, err := VerifyAllow()
-	if err != nil {
-		t.Fatalf("VerifyAllow: %v", err)
-	}
-	if !slices.Equal(got, []string{"go", "make", "cargo", "pytest"}) {
-		t.Errorf("VerifyAllow() = %q after a round-trip, want the built-in default", got)
-	}
-}
-
-func TestVerifyAllowReadsLocalOnly(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	centralRoot := filepath.Join(home, "central")
-	os.MkdirAll(centralRoot, 0o755)
-
-	localPath, _ := ConfigPath()
-	writeFileAtomic(localPath, Config{CentralRoot: centralRoot, VerifyAllow: []string{"go"}})
-	// An entry planted in the synced shared config must not widen the list —
-	// the same push that carries a hostile verify command could write it.
-	writeFileAtomic(filepath.Join(centralRoot, configFileName), Config{VerifyAllow: []string{"rm"}})
-
-	got, _ := VerifyAllow()
-	if len(got) != 1 || got[0] != "go" {
-		t.Errorf("VerifyAllow() = %q, want only the machine-local [go]", got)
-	}
-}
-
-// TestVerifyAllowIgnoresStoreRootOverride pins the allow-list to the machine
-// owner's own config. TK_STORE_ROOT moves every store and config path except
-// this one: the override root belongs to whoever set the variable, so following
-// it would let a sandbox widen the list, and a sandbox with no config would
-// restore the defaults over a list the owner had narrowed.
-func TestVerifyAllowIgnoresStoreRootOverride(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	homePath, err := homeConfigPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.MkdirAll(filepath.Dir(homePath), 0o755)
-	writeFileAtomic(homePath, Config{VerifyAllow: []string{"go"}})
-
-	override := t.TempDir()
-	t.Setenv(StoreRootEnv, override)
-
-	// No config in the sandbox: the narrowed list still governs rather than
-	// falling through to the built-in defaults.
-	got, err := VerifyAllow()
-	if err != nil {
-		t.Fatalf("VerifyAllow: %v", err)
-	}
-	if !slices.Equal(got, []string{"go"}) {
-		t.Errorf("VerifyAllow() = %q under an empty override root, want the machine-local [go]", got)
-	}
-
-	// A list planted in the sandbox must not widen it.
-	overridePath, err := ConfigPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.MkdirAll(filepath.Dir(overridePath), 0o755)
-	writeFileAtomic(overridePath, Config{VerifyAllow: []string{"sh"}})
-
-	got, err = VerifyAllow()
-	if err != nil {
-		t.Fatalf("VerifyAllow: %v", err)
-	}
-	if !slices.Equal(got, []string{"go"}) {
-		t.Errorf("VerifyAllow() = %q, want the machine-local [go]: the override root cannot widen it", got)
-	}
-}
-
-func TestVerifyAllowSurvivesSave(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	centralRoot := filepath.Join(home, "central")
-	os.MkdirAll(centralRoot, 0o755)
-
-	if err := Save(Config{CentralRoot: centralRoot, VerifyAllow: []string{"go", "make"}}); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-
-	// A load/save round-trip (project registration, for one) must not drop the
-	// user's allow-list.
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(cfg.VerifyAllow) != 2 {
-		t.Fatalf("merged verify_allow = %q, want the local list", cfg.VerifyAllow)
-	}
-	if err := Save(cfg); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-
-	got, _ := VerifyAllow()
-	if len(got) != 2 || got[0] != "go" || got[1] != "make" {
-		t.Errorf("VerifyAllow() = %q after a round-trip, want [go make]", got)
-	}
-
-	shared, err := loadFile(filepath.Join(centralRoot, configFileName))
-	if err != nil {
-		t.Fatalf("loadFile shared: %v", err)
-	}
-	if len(shared.VerifyAllow) != 0 {
-		t.Errorf("shared config has verify_allow: %q", shared.VerifyAllow)
 	}
 }
 
@@ -1013,25 +743,15 @@ func TestVerifyConfigFailsClosedWhenItBecomesUnreadable(t *testing.T) {
 
 	localPath, _ := ConfigPath()
 	os.MkdirAll(filepath.Dir(localPath), 0o755)
-	if err := os.WriteFile(localPath, []byte("verify_allow:\n  - go\nprojects:\n  proj:\n    verify_timeout: 300s\n"), 0o644); err != nil {
+	if err := os.WriteFile(localPath, []byte("projects:\n  proj:\n    verify_timeout: 300s\n"), 0o644); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := VerifyAllow(); err != nil {
-		t.Fatalf("VerifyAllow: %v", err)
 	}
 	if _, err := Load(); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 
-	if err := os.WriteFile(localPath, []byte("<<<<<<< HEAD\nverify_allow:\n  - go\n"), 0o644); err != nil {
+	if err := os.WriteFile(localPath, []byte("<<<<<<< HEAD\nprojects:\n"), 0o644); err != nil {
 		t.Fatal(err)
-	}
-	got, err := VerifyAllow()
-	if err == nil {
-		t.Errorf("VerifyAllow() = %q, want an error once the config stopped parsing", got)
-	}
-	if len(got) != 0 {
-		t.Errorf("VerifyAllow() = %q, want an empty list rather than the defaults", got)
 	}
 	cfg, err := Load()
 	if err == nil {
@@ -1397,7 +1117,6 @@ func TestConfigIgnoresLegacySpawnCommand(t *testing.T) {
 	}
 	raw := "central_root: " + centralRoot + "\n" +
 		"spawn_command: 'tmux new-window -c {dir} \"claude \\\"{command}\\\"\"'\n" +
-		"verify_allow: [go]\n" +
 		"projects:\n  warp:\n    path: /repo/warp\n"
 	if err := os.WriteFile(localPath, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
@@ -1412,13 +1131,5 @@ func TestConfigIgnoresLegacySpawnCommand(t *testing.T) {
 	}
 	if got := cfg.Projects["warp"].Path; got != "/repo/warp" {
 		t.Errorf("warp path = %q, want /repo/warp", got)
-	}
-
-	allow, err := VerifyAllow()
-	if err != nil {
-		t.Fatalf("VerifyAllow reads the same file: %v", err)
-	}
-	if !slices.Equal(allow, []string{"go"}) {
-		t.Errorf("VerifyAllow() = %q, want [go]", allow)
 	}
 }

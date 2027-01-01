@@ -108,8 +108,7 @@ const testPrefix = "test:"
 // runnable command can exist, with the reason it cannot. The line is retired —
 // a criterion with no line at all is judged by the run — and is still read, so
 // a ticket carrying one needs no rewrite and keeps its reason. It is carried as
-// data only: the reason is prose from the same untrusted body a verify command
-// comes from, with no allow-list behind it, so it is never tokenized or execed.
+// data only: the reason is prose, so it is never tokenized or execed.
 const unverifiablePrefix = "unverifiable:"
 
 // maxVerifyOutput caps captured output per criterion so a chatty command can't
@@ -133,7 +132,7 @@ const contextProbeTimeout = 5 * time.Second
 
 // contextProbe is the /bin/sh script that measures what a run's commands
 // execute under. It is tk's own constant, never ticket content, so like dir and
-// the launcher it is not screened by the allow-list. It runs in a child, not in
+// the launcher it is not screened as a command. It runs in a child, not in
 // tk: the Go runtime raises its own soft RLIMIT_NOFILE at startup and restores
 // the original only for the children it execs, so tk reading its own limits
 // would misreport the very limit a child runs under. It is POSIX sh, for
@@ -174,18 +173,11 @@ printf 'dir %s\n' "$(pwd -P)"
 // than restating the number, because it cannot import this package.
 const DefaultVerifyTimeout = 120 * time.Second
 
-// VerifyPolicy carries the machine-local controls a verify run answers to.
-// Neither control may come from the ticket, the synced store or a caller's
-// argument: both decide what runs as the machine owner, and ticket bodies
-// replicate over the shared store's git remote.
+// VerifyPolicy carries the machine-local bound a verify run answers to. It may
+// not come from the ticket, the synced store or a caller's argument: it is a
+// property of the machine and its suite, while ticket bodies replicate over the
+// shared store's git remote.
 type VerifyPolicy struct {
-	// Allow is the argv[0] allow-list. A command whose program is not an exact
-	// match is refused without running.
-	Allow []string
-	// AllowErr is the reason that allow-list could not be read, if any: Allow is
-	// then empty, everything is refused, and the refusal names the cause rather
-	// than claiming the user left the program off a list they never got to write.
-	AllowErr error
 	// Timeout is the project's per-command bound; non-positive means
 	// DefaultVerifyTimeout.
 	Timeout time.Duration
@@ -319,12 +311,10 @@ type ShellSyntaxCommand struct {
 }
 
 // ShellSyntaxCriteria returns every verify command in body's acceptance
-// criteria that carries shell-only syntax outside quotes. RunVerify execs a
-// command as argv with no shell, so such a line is either refused on its first
-// word or run with the syntax as literal arguments; reporting it when it is
-// written is the only point at which the author still holds its intent. Command
-// is sanitized because it is untrusted markdown both the CLI and the MCP
-// response print.
+// criteria that carries shell-only syntax outside quotes. RunVerify refuses such
+// a line; reporting it when it is written is the only point at which the author
+// still holds its intent. Command is sanitized because it is untrusted markdown
+// both the CLI and the MCP response print.
 func ShellSyntaxCriteria(body string) []ShellSyntaxCommand {
 	var found []ShellSyntaxCommand
 	for _, c := range ParseCriteria(AcceptanceCriteria(body)) {
@@ -341,7 +331,7 @@ func ShellSyntaxCriteria(body string) []ShellSyntaxCommand {
 // shellSyntaxRemedy is the rewrite a shell-form verify line needs, shared by
 // the create/edit warning and the verify-time refusal so both name one fix.
 const shellSyntaxRemedy = "Rewrite such a line as one program invocation with its arguments, quote the text if it is meant as a literal argument, " +
-	"or move the shell logic into a script or a quoted `bash -c '…'` whose program is in verify_allow."
+	"or move the shell logic into a script or a quoted `bash -c '…'`."
 
 // ShellSyntaxWarning is the one phrasing for commands ShellSyntaxCriteria
 // found, said the same way by `tk create`, `tk edit`, ticket_create and
@@ -357,7 +347,7 @@ func ShellSyntaxWarning(id string, found []ShellSyntaxCommand) string {
 		named[i] = fmt.Sprintf("%q (%s)", f.Command, formatConstructs(f.Constructs))
 	}
 	return fmt.Sprintf("ticket %s has verify commands carrying shell syntax outside quotes: %s. "+
-		"verify runs each command as argv with no shell, so that syntax is passed to the program as literal arguments and the check does not run as written. "+
+		"verify runs each command as argv with no shell, so it refuses such a line and the check does not run. "+
 		"%s Do so with ticket_edit on %s and an `acceptance` argument, or by editing that ticket's `## Acceptance Criteria` section.",
 		id, strings.Join(named, ", "), shellSyntaxRemedy, id)
 }
@@ -447,30 +437,27 @@ func NewCriteriaReport(id string, criteria []Criterion) CriteriaReport {
 // result: dir, launcher and policy are the same for the whole call, so a repeat
 // would grade the same tree again. Nothing is kept between calls.
 //
-// A verify command is attacker-reachable content — ticket bodies are written by
-// agents and replicate across machines over the shared store's git remote — so
-// it is never handed to a shell. It is tokenized without expansion and execed
-// as argv, and runs only if argv[0] exactly matches an entry in policy.Allow;
-// everything else is refused without running. Policy must come from
+// A command may name any program, and runs with the caller's privileges. It is
+// tokenized without expansion and execed as argv, never handed to a shell, so a
+// line carrying shell syntax outside quotes is refused without running: exec
+// would pass that syntax to the program as arguments, and a program that
+// ignores them exits 0 with the check never made. Policy must come from
 // machine-local config, never from the ticket, the synced store or a caller's
-// argument, and a policy whose controls could not be read refuses everything
-// naming the cause.
+// argument, and a policy that could not be read refuses everything naming the
+// cause.
 //
 // A criterion's text, command, test text and unverifiable reason are stripped
 // of control characters; a command's own captured Output is deliberately left
 // raw, so that the coloured output of a test runner survives to the terminal in
-// the readable form the field exists for. That output comes from a program the
-// machine's owner allow-listed, which is a narrower trust than the ticket
-// content around it.
+// the readable form the field exists for.
 //
 // launcher, when non-empty, is an argv prefix each command is execed through —
 // `sudo -n -u <user> -H env -i …`, say — so the command runs with the
 // launcher's privileges while the store and the policy stay the caller's. It is
-// trusted the way dir is: it is never checked against policy.Allow, which still
-// screens the criterion's own program before the prefix is prepended, so a
-// launcher cannot make a refused command run. It is the caller's own argument
-// and must never be read from a ticket, a tool argument or any config. On
-// timeout or cancellation a launched command's process group is sent SIGTERM,
+// trusted the way dir is and never screened; the criterion's own command is
+// screened before the prefix is prepended, so a launcher cannot make a refused
+// command run. It is the caller's own argument and must never be read from a
+// ticket, a tool argument or any config. On timeout or cancellation a launched command's process group is sent SIGTERM,
 // which a launcher such as sudo relays to a command running as a user tk
 // cannot signal, then SIGKILL after launcherKillGrace; an unlaunched command's
 // group is sent SIGKILL at once.
@@ -688,14 +675,12 @@ var shellConstructOrder = []string{"&&", "||", "|", ";", "$(", "!", "~"}
 // quotes, de-duplicated and in shellConstructOrder. It scans with exactly
 // tokenizeCommand's semantics — single and double quotes group, nothing else is
 // special — so syntax inside a quoted `bash -c '…'` argument, which a shell the
-// program itself starts will interpret, is not reported. Everything reported is
-// passed to the program as a literal argument, because no shell runs the
-// command. `~` counts only at the start of a token, where a shell would read
-// it as home. `!` counts only as a token of its own in command position — the
-// first token, or the first after `&&`, `||`, `|` or `;` — where a shell would
-// read it as negation; elsewhere it is an argument a program such as `test`,
-// `[` or `find` takes literally and handles itself, so the line runs as
-// written.
+// program itself starts will interpret, is not reported. `~` counts only at the
+// start of a token, where a shell would read it as home. `!` counts only as a
+// token of its own in command position — the first token, or the first after
+// `&&`, `||`, `|` or `;` — where a shell would read it as negation; elsewhere it
+// is an argument a program such as `test`, `[` or `find` takes literally and
+// handles itself, so the line runs as written.
 func shellConstructs(command string) []string {
 	found := map[string]bool{}
 	runes := []rune(command)
@@ -791,55 +776,28 @@ func formatConstructs(constructs []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// allowedCommand reports whether argv0 is permitted. Comparison is exact
-// string equality, not basename matching: an entry of "go" must not admit
-// /tmp/evil/go.
-func allowedCommand(argv0 string, allow []string) bool {
-	for _, a := range allow {
-		if argv0 == a {
-			return true
-		}
-	}
-	return false
-}
-
-// refusal explains why a command did not run and how to permit it. The command
-// itself comes last: it is a whole markdown line of untrusted content, and
-// capOutput must not be able to cut off the remedy to fit it. The config path is
-// spelled out rather than threaded in as a parameter; it must track
-// internal/project.ConfigPath, which this package deliberately does not import —
-// the core library stays free of machine config resolution.
-func refusal(command, argv0 string, allowErr error) string {
+// refusal explains why a command's form keeps it from running and how to repair
+// it, or returns "" for one that may run. The command itself comes last: it is a
+// whole markdown line of untrusted content, and capOutput must not be able to
+// cut off the remedy to fit it.
+func refusal(command, argv0 string) string {
 	// A first token ending in ":" is a label such as "manual:", not a program;
-	// advising it onto the allow-list would have tk try to exec it.
-	if allowErr == nil && strings.HasSuffix(argv0, ":") {
+	// running it would only ever report an exec error.
+	if strings.HasSuffix(argv0, ":") {
 		return capOutput(fmt.Sprintf("refused: %q is not a program, so this criterion's command did not run.\n"+
 			"A verify: line takes a command. A criterion a person checks takes a `test: <what to look at>` line of its own instead, "+
 			"indented under the criterion and not inside a verify line, and one judged by the run takes no line.\n"+
 			"command: %s", argv0, SanitizeControl(command)))
 	}
-	// A line written for a shell, such as `cd x && …`, is refused on its first
-	// word, but allow-listing that word would exec it with the shell syntax as
-	// literal arguments; the syntax is the cause the author has to repair.
-	if allowErr == nil {
-		if constructs := shellConstructs(command); len(constructs) > 0 {
-			return capOutput(fmt.Sprintf("refused: this criterion's command carries shell syntax outside quotes (%s), and verify runs a command as argv with no shell, "+
-				"so nothing interprets it and this criterion's command did not run.\n"+
-				"Adding %q to verify_allow would not make this line runnable: %q would run with that syntax as literal arguments. %s\n"+
-				"command: %s", formatConstructs(constructs), argv0, argv0, shellSyntaxRemedy, SanitizeControl(command)))
-		}
+	// `cd x && go test ./...` would exec cd, which macOS ships as a program that
+	// ignores the extra words and exits 0: a pass with no test run.
+	if constructs := shellConstructs(command); len(constructs) > 0 {
+		return capOutput(fmt.Sprintf("refused: this criterion's command carries shell syntax outside quotes (%s), and verify runs a command as argv with no shell, "+
+			"so nothing interprets it and this criterion's command did not run.\n"+
+			"%s\n"+
+			"command: %s", formatConstructs(constructs), shellSyntaxRemedy, SanitizeControl(command)))
 	}
-	cause := fmt.Sprintf("refused: %q is not in verify_allow, so this criterion's command did not run.\n", argv0)
-	remedy := fmt.Sprintf("To permit it, add %q to the verify_allow list in ~/.ticket/config.yaml. ", argv0)
-	if allowErr != nil {
-		cause = fmt.Sprintf("refused: ~/.ticket/config.yaml could not be read (%v), so no command is permitted and this criterion's command did not run.\n", allowErr)
-		// Adding an entry to a file that does not parse changes nothing; the
-		// cause above names where the repair goes.
-		remedy = "To permit any command, repair ~/.ticket/config.yaml so it parses. "
-	}
-	return capOutput(cause + remedy + fmt.Sprintf("The verify_allow list is read from "+
-		"machine-local config only — an entry in the shared central-store config, in the ticket, or in a tool argument is ignored.\n"+
-		"command: %s", SanitizeControl(command)))
+	return ""
 }
 
 // timeoutRefusal explains that the project's bound could not be read and how to
@@ -921,20 +879,20 @@ func screenCriterion(c Criterion, policy VerifyPolicy) (argv []string, refused V
 	if len(argv) == 0 {
 		return nil, VerifyResult{Criterion: c, Status: VerifyUnverified}, false
 	}
-	// Checked before the allow-list so a command that would be refused either
-	// way names the config defect the user has to repair.
+	// Checked before the command's form so a command that would be refused
+	// either way names the config defect the user has to repair.
 	if policy.TimeoutErr != nil {
 		return nil, VerifyResult{Criterion: c, Status: VerifyRefused, Output: timeoutRefusal(c.Command, policy.TimeoutErr)}, false
 	}
-	if !allowedCommand(argv[0], policy.Allow) {
-		return nil, VerifyResult{Criterion: c, Status: VerifyRefused, Output: refusal(c.Command, argv[0], policy.AllowErr)}, false
+	if out := refusal(c.Command, argv[0]); out != "" {
+		return nil, VerifyResult{Criterion: c, Status: VerifyRefused, Output: out}, false
 	}
 	return argv, VerifyResult{}, true
 }
 
 // launchArgv is the argv a screened command is execed as: the launcher prefix,
 // then the command. Prepending only after screenCriterion is what keeps the
-// allow-list on the criterion's own program.
+// screening on the criterion's own command.
 func launchArgv(launcher, argv []string) []string {
 	return append(append([]string{}, launcher...), argv...)
 }
@@ -1334,15 +1292,6 @@ func countVerify(results []VerifyResult) VerifyCounts {
 	return counts
 }
 
-// VerifyAllowReport is the allow-list tk would enforce right now. Allow is nil —
-// and omitted — when the config could not be read, with AllowError saying why:
-// an unreadable config refuses every command, so reporting the defaults (or an
-// empty list, which means a user refused everything) would both be wrong.
-type VerifyAllowReport struct {
-	Allow      *[]string `json:"allow,omitempty"`
-	AllowError string    `json:"allow_error,omitempty"`
-}
-
 // VerifyTimeoutReport is the bound a project's verify commands run under: the
 // project's verify_timeout, or DefaultVerifyTimeout when it sets none, as a Go
 // duration. A set-but-unusable value, or an unreadable config, is TimeoutError
@@ -1350,23 +1299,6 @@ type VerifyAllowReport struct {
 type VerifyTimeoutReport struct {
 	Timeout      string `json:"timeout,omitempty"`
 	TimeoutError string `json:"timeout_error,omitempty"`
-}
-
-// VerifyPolicyReport is both halves for one project, as `tk verify --policy`
-// prints them.
-type VerifyPolicyReport struct {
-	VerifyAllowReport
-	VerifyTimeoutReport
-}
-
-// NewVerifyAllowReport resolves the allow-list through project.VerifyAllow, the
-// call `tk verify` and ticket_verify enforce with.
-func NewVerifyAllowReport() VerifyAllowReport {
-	allow, err := project.VerifyAllow()
-	if err != nil {
-		return VerifyAllowReport{AllowError: err.Error()}
-	}
-	return VerifyAllowReport{Allow: &allow}
 }
 
 // NewVerifyTimeoutReport resolves a project's bound through

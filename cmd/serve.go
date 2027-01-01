@@ -27,8 +27,7 @@ var serveCmd = &cobra.Command{
 		"Set TK_STORE_ROOT to an absolute path to serve a throwaway store instead: tk\n" +
 		"resolves every store and config path under that root, needs no ~/.ticket/config.yaml,\n" +
 		"and runs no sync or journal watch (tk sync, tk watch and tk recompute refuse to run at\n" +
-		"all while it is set). It does not move verify_allow, always read from\n" +
-		"~/.ticket/config.yaml, and it does not cover a ticket_create `repo` argument (a\n" +
+		"all while it is set). It does not cover a ticket_create `repo` argument (a\n" +
 		"caller-supplied path resolves outside the root by construction) or code a verify command\n" +
 		"runs.\n\n" +
 		"In hosted mode (server in ~/.ticket/config.yaml) it is a stdio adapter onto the\n" +
@@ -36,9 +35,9 @@ var serveCmd = &cobra.Command{
 		"resolves to when the server holds it, and for none otherwise, forwards every\n" +
 		"tool unchanged, and runs ticket_verify, ticket_verify_status and\n" +
 		"ticket_verify_cancel here, in this machine's checkout, a further one its\n" +
-		"verify_checkouts names or a linked worktree of either, under its verify_allow and\n" +
-		"verify_timeout, recording through the server. It holds no store and runs no sync\n" +
-		"or journal watch. docs/api.md has the details.",
+		"verify_checkouts names or a linked worktree of either, under its verify_timeout,\n" +
+		"recording through the server. It holds no store and runs no sync or journal\n" +
+		"watch. docs/api.md has the details.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()

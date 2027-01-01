@@ -53,8 +53,7 @@ func standInLauncher(pidFile string, argv []string) int {
 }
 
 // writeLauncher writes a stand-in launcher script into a temp dir and returns
-// its path. The path is in no allow-list, so a run through it also shows the
-// prefix is never screened.
+// its path.
 func writeLauncher(t *testing.T, script string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "launcher")
@@ -106,7 +105,7 @@ func TestRunVerifyExecsThroughLauncher(t *testing.T) {
 	launcher := writeLauncher(t, `out=$1; shift; printf '%s\n' "$@" > "$out"; exec "$@"`+"\n")
 
 	criteria := []Criterion{{Text: "echoes", Command: "/bin/echo 'two words' ok"}}
-	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{Allow: testAllow}, []string{launcher, argvFile})
+	results, _, err := RunVerify(context.Background(), criteria, t.TempDir(), VerifyPolicy{}, []string{launcher, argvFile})
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
@@ -122,41 +121,41 @@ func TestRunVerifyExecsThroughLauncher(t *testing.T) {
 	}
 
 	// CheckVerify reports the argv a run with the same launcher execs.
-	check := CheckVerify(criteria, VerifyPolicy{Allow: testAllow}, []string{launcher, argvFile})
+	check := CheckVerify(criteria, VerifyPolicy{}, []string{launcher, argvFile})
 	if want := []string{launcher, argvFile, "/bin/echo", "two words", "ok"}; !reflect.DeepEqual(check[0].Argv, want) {
 		t.Errorf("check argv = %q, want %q", check[0].Argv, want)
 	}
-	if plain := CheckVerify(criteria, VerifyPolicy{Allow: testAllow}, nil); !reflect.DeepEqual(plain[0].Argv, []string{"/bin/echo", "two words", "ok"}) {
+	if plain := CheckVerify(criteria, VerifyPolicy{}, nil); !reflect.DeepEqual(plain[0].Argv, []string{"/bin/echo", "two words", "ok"}) {
 		t.Errorf("check argv without a launcher = %q, want the command's argv unchanged", plain[0].Argv)
 	}
 }
 
-// A launcher wraps an allowed command; it never makes a refused one run, even
-// when the launcher's own program is on the allow-list.
-func TestRunVerifyLauncherDoesNotWidenAllowList(t *testing.T) {
+// A launcher wraps a runnable command; it never makes a refused one run, and its
+// own words are not screened.
+func TestRunVerifyLauncherDoesNotRunARefusedCommand(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "launched")
 	launcher := []string{"/bin/sh", "-c", `touch "$0"; exec "$@"`, marker}
-	criteria := []Criterion{{Text: "not allowed", Command: "/usr/bin/true"}}
+	criteria := []Criterion{{Text: "shell syntax", Command: "cd . && true"}}
 
-	bare, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, nil)
+	bare, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{}, nil)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
-	launched, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{Allow: testAllow}, launcher)
+	launched, _, err := RunVerify(context.Background(), criteria, dir, VerifyPolicy{}, launcher)
 	if err != nil {
 		t.Fatalf("RunVerify: %v", err)
 	}
 	if launched[0].Status != VerifyRefused || !reflect.DeepEqual(launched[0], bare[0]) {
 		t.Errorf("with a launcher = %+v\nwithout         = %+v\nwant the identical refusal", launched[0], bare[0])
 	}
-	if !strings.Contains(launched[0].Output, `"/usr/bin/true" is not in verify_allow`) {
-		t.Errorf("refusal = %q, want it to name the criterion's program, not the launcher's", launched[0].Output)
+	if !strings.Contains(launched[0].Output, "command: cd . && true") {
+		t.Errorf("refusal = %q, want it to name the criterion's command, not the launcher's", launched[0].Output)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the launcher ran for a refused command")
 	}
-	if check := CheckVerify(criteria, VerifyPolicy{Allow: testAllow}, launcher); !reflect.DeepEqual(check[0], bare[0]) {
+	if check := CheckVerify(criteria, VerifyPolicy{}, launcher); !reflect.DeepEqual(check[0], bare[0]) {
 		t.Errorf("check with a launcher = %+v, want the run's refusal %+v", check[0], bare[0])
 	}
 }
@@ -180,7 +179,7 @@ func TestRunVerifyTimeoutUnderLauncherReachesTheCommand(t *testing.T) {
 	}
 	done := make(chan run, 1)
 	go func() {
-		policy := VerifyPolicy{Allow: []string{"/bin/sleep"}, Timeout: time.Second}
+		policy := VerifyPolicy{Timeout: time.Second}
 		results, _, err := RunVerify(context.Background(), []Criterion{{Text: "hangs", Command: "/bin/sleep 30"}}, t.TempDir(), policy, []string{exe, pidFile})
 		done <- run{results, err}
 	}()
@@ -220,7 +219,7 @@ wait
 
 	timeout := 200 * time.Millisecond
 	start := time.Now()
-	policy := VerifyPolicy{Allow: []string{"/bin/sleep"}, Timeout: timeout}
+	policy := VerifyPolicy{Timeout: timeout}
 	results, _, err := RunVerify(context.Background(), []Criterion{{Text: "hangs", Command: "/bin/sleep 30"}}, t.TempDir(), policy, []string{launcher, pidFile})
 	elapsed := time.Since(start)
 	if err != nil {

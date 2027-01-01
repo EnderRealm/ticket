@@ -17,24 +17,13 @@ import (
 )
 
 // verifyStore creates a central-store project in a sandboxed HOME, holding one
-// ticket with the given body. That HOME gets a machine-local verify_allow
-// permitting the stock binaries the fixtures below run.
+// ticket with the given body.
 func verifyStore(t *testing.T, id, body string) *ticket.FileStore {
 	t.Helper()
 	store := centralStore(t, "vf-verify")
-
-	cfg, err := project.Load()
-	if err != nil {
-		t.Fatalf("Load config: %v", err)
-	}
 	// A failed criterion's whole output outlives the run; keep it out of the
 	// system temp directory.
 	t.Setenv("TMPDIR", t.TempDir())
-	cfg.VerifyAllow = []string{"/bin/echo", "/bin/sh"}
-	if err := project.Save(cfg); err != nil {
-		t.Fatalf("Save config: %v", err)
-	}
-
 	mkVerifyTicket(t, store, id, body)
 	return store
 }
@@ -375,33 +364,94 @@ func TestVerifyAllPassingExitsZero(t *testing.T) {
 	}
 }
 
-func TestVerifyRefusesCommandOutsideAllowList(t *testing.T) {
+// writeVerifyScript writes an executable scripts/<name> under dir, running body.
+func writeVerifyScript(t *testing.T, dir, name, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "scripts", name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A verify line may name any program, a script in the directory it runs in
+// included, and is graded by its exit code. A verify_allow key left over from
+// when a list decided that refuses nothing, however it is spelled.
+func TestVerifyRunsAnyProgram(t *testing.T) {
+	verifyStore(t, "vf-any", "Description.\n\n## Acceptance Criteria\n\n"+
+		"- Passes.\n  verify: test -f scripts/pass.sh\n"+
+		"- Fails.\n  verify: test -f scripts/missing.sh\n"+
+		"- Script passes.\n  verify: ./scripts/pass.sh\n"+
+		"- Script fails.\n  verify: ./scripts/fail.sh\n")
+	dir := t.TempDir()
+	writeVerifyScript(t, dir, "pass.sh", "exit 0")
+	writeVerifyScript(t, dir, "fail.sh", "exit 7")
+	setVerifyFlag(t, "dir", dir)
+	path, err := project.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, key := range []string{"", "verify_allow:\n", "verify_allow: []\n", "verify_allow: [go]\n"} {
+		t.Run(strings.TrimSpace(key), func(t *testing.T) {
+			if err := os.WriteFile(path, append([]byte(key), config...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, err := captureVerify(t, "vf-any")
+			if exitCode(err) != 1 {
+				t.Errorf("run with failing criteria exits %d, want 1", exitCode(err))
+			}
+			for _, want := range []string{"PASS (exit 0) Passes.", "FAIL (exit 1) Fails.", "PASS (exit 0) Script passes.", "FAIL (exit 7) Script fails.", "2 pass, 2 fail, 0 refused"} {
+				if !contains(out, want) {
+					t.Errorf("output missing %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+}
+
+// Shell syntax outside quotes is refused whatever the program, by a run and by
+// --check alike. rm would delete the sentinel if it ran, and macOS's cd program
+// ignores the words after it and exits 0.
+func TestVerifyRefusesShellSyntax(t *testing.T) {
 	sentinel := filepath.Join(t.TempDir(), "sentinel.txt")
 	if err := os.WriteFile(sentinel, []byte("present"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	store := verifyStore(t, "vf-evil",
-		"Description.\n\n## Acceptance Criteria\n\n- Hostile check.\n  verify: rm -rf "+sentinel+"\n")
+	store := verifyStore(t, "vf-shell", "Description.\n\n## Acceptance Criteria\n\n"+
+		"- Removes.\n  verify: rm -rf "+sentinel+" && true\n"+
+		"- Changes directory.\n  verify: cd . && false\n")
 
-	out, err := captureVerify(t, "vf-evil")
+	for n := 1; n <= 2; n++ {
+		check, code := verifyCriterionJSON(t, "vf-shell", n, true)
+		if check.Status != string(ticket.VerifyRefused) || code != verifyRefusedExit {
+			t.Errorf("--check of criterion %d = %s exit %d, want refused exit %d", n, check.Status, code, verifyRefusedExit)
+		}
+	}
+	out, err := captureVerify(t, "vf-shell")
 	if _, statErr := os.Stat(sentinel); statErr != nil {
-		t.Fatalf("ticket content deleted the sentinel: %v", statErr)
+		t.Fatalf("a refused command ran: %v", statErr)
 	}
 	if err == nil {
 		t.Error("verify with a refused criterion should return an error")
 	}
-	for _, want := range []string{"REFUSED Hostile check.", "verify_allow", "0 pass, 0 fail, 1 refused, 0 unverified"} {
+	for _, want := range []string{"REFUSED Removes.", "REFUSED Changes directory.", "shell syntax outside quotes (`&&`)", "bash -c", "0 pass, 0 fail, 2 refused, 0 unverified"} {
 		if !contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
 	}
 
-	tk, err := store.Get("vf-evil")
+	tk, err := store.Get("vf-shell")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(tk.Body, "- REFUSED (rm -rf "+sentinel+"): Hostile check.") {
+	if !contains(tk.Body, "- REFUSED (cd . && false): Changes directory.") {
 		t.Errorf("recorded test results should name the refused command:\n%s", tk.Body)
 	}
 	if contains(tk.Body, "FAIL") {
@@ -865,12 +915,11 @@ func TestVerifyNoRecord(t *testing.T) {
 }
 
 func TestVerifyExitCodes(t *testing.T) {
-	// /usr/bin/true is a real program outside the fixture's allow-list, so it is
-	// refused rather than failing.
+	// Shell syntax outside quotes is refused rather than failing.
 	verifyStore(t, "vf-exit", "Description.\n\n## Acceptance Criteria\n\n"+
 		"- Passing check.\n  verify: /bin/sh -c 'exit 0'\n"+
 		"- Failing check.\n  verify: /bin/sh -c 'exit 3'\n"+
-		"- Refused check.\n  verify: /usr/bin/true\n"+
+		"- Refused check.\n  verify: cd . && true\n"+
 		"- Docs updated.\n")
 
 	if got := exitCode(nil); got != 0 {
@@ -904,94 +953,7 @@ func TestVerifyExitCodes(t *testing.T) {
 	}
 }
 
-// TestVerifyAllowUnmovedByFlags pins the allow-list to the machine owner's own
-// config while the flags move the run: --dir does not make the run directory a
-// source of permission, and TK_STORE_ROOT does not relocate the file the list
-// is read from.
-func TestVerifyAllowUnmovedByFlags(t *testing.T) {
-	allowBody := func(sentinel string) string {
-		return "Description.\n\n## Acceptance Criteria\n\n- Touches a sentinel.\n  verify: /bin/sh -c 'touch " + sentinel + "'\n"
-	}
-	// The machine-local list refuses everything; each branch below plants
-	// /bin/sh somewhere a flag reached.
-	narrowHomeAllow := func(t *testing.T) {
-		t.Helper()
-		cfg, err := project.Load()
-		if err != nil {
-			t.Fatalf("Load config: %v", err)
-		}
-		cfg.VerifyAllow = project.VerifyAllowList{}
-		if err := project.Save(cfg); err != nil {
-			t.Fatalf("Save config: %v", err)
-		}
-	}
-	assertRefused := func(t *testing.T, out, sentinel string) {
-		t.Helper()
-		if !contains(out, "0 pass, 0 fail, 1 refused, 0 unverified") {
-			t.Errorf("run was not refused:\n%s", out)
-		}
-		if _, err := os.Stat(sentinel); err == nil {
-			t.Error("the criterion's command ran")
-		}
-	}
-
-	t.Run("config in --dir", func(t *testing.T) {
-		sentinel := filepath.Join(t.TempDir(), "sentinel.txt")
-		store := centralStore(t, "vf-allow")
-		narrowHomeAllow(t)
-		mkVerifyTicket(t, store, "vf-ad", allowBody(sentinel))
-
-		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, ".ticket"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, ".ticket", "config.yaml"),
-			[]byte("verify_allow:\n  - /bin/sh\nprojects: {}\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-
-		setVerifyFlag(t, "dir", dir)
-
-		out, err := captureVerify(t, "vf-ad")
-		if err == nil {
-			t.Error("a refused criterion should return an error")
-		}
-		assertRefused(t, out, sentinel)
-	})
-
-	t.Run("config in the store root override", func(t *testing.T) {
-		sentinel := filepath.Join(t.TempDir(), "sentinel.txt")
-		centralStore(t, "vf-allow")
-		// Written before the override is set, so it lands in HOME.
-		narrowHomeAllow(t)
-
-		override := t.TempDir()
-		t.Setenv(project.StoreRootEnv, override)
-		if err := project.Save(project.Config{
-			VerifyAllow: project.VerifyAllowList{"/bin/sh"},
-			Projects: map[string]project.ProjectConfig{
-				"vf-allow": {Path: mustGetwd(), Store: "central"},
-			},
-		}); err != nil {
-			t.Fatalf("Save override config: %v", err)
-		}
-
-		dir := filepath.Join(override, "tickets", "vf-allow")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		mkVerifyTicket(t, ticket.NewProjectFileStore(dir, "vf-allow"), "vf-ao", allowBody(sentinel))
-
-		out, err := captureVerify(t, "vf-ao")
-		if err == nil {
-			t.Error("a refused criterion should return an error")
-		}
-		assertRefused(t, out, sentinel)
-	})
-}
-
-// mkVerifyTicket seeds a ticket in an already-configured store: verifyStore's
-// own construction, and the fixtures its allow-list would defeat.
+// mkVerifyTicket seeds a ticket in an already-configured store.
 func mkVerifyTicket(t *testing.T, store *ticket.FileStore, id, body string) {
 	t.Helper()
 	if err := store.Create(&ticket.Ticket{
@@ -1006,11 +968,11 @@ func mkVerifyTicket(t *testing.T, store *ticket.FileStore, id, body string) {
 	}
 }
 
-// checkCriteriaBody holds one criterion per --check outcome: allowed, outside
-// the fixture's allow-list, untokenizable, and without a command.
+// checkCriteriaBody holds one criterion per --check outcome: runnable, carrying
+// shell syntax, untokenizable, and without a command.
 const checkCriteriaBody = "Description.\n\n## Acceptance Criteria\n\n" +
-	"- Allowed check.\n  verify: /bin/sh -c 'exit 0'\n" +
-	"- Disallowed check.\n  verify: /usr/bin/true\n" +
+	"- Runnable check.\n  verify: /bin/sh -c 'exit 0'\n" +
+	"- Shell syntax check.\n  verify: cd . && true\n" +
 	"- Unparseable check.\n  verify: /bin/sh -c 'exit 0\n" +
 	"- Docs updated.\n"
 
@@ -1057,8 +1019,8 @@ func TestVerifyCheckReportsWithoutRunning(t *testing.T) {
 		status    ticket.VerifyStatus
 		exit      int
 	}{
-		{"allowed", 1, "", ticket.VerifyRunnable, 0},
-		{"not in verify_allow", 2, "", ticket.VerifyRefused, verifyRefusedExit},
+		{"runnable", 1, "", ticket.VerifyRunnable, 0},
+		{"shell syntax", 2, "", ticket.VerifyRefused, verifyRefusedExit},
 		{"does not tokenize", 3, "", ticket.VerifyRefused, verifyRefusedExit},
 		{"no command", 4, "", ticket.VerifyUnverified, verifyRefusedExit},
 		{"invalid timeout", 1, "soon", ticket.VerifyRefused, verifyRefusedExit},

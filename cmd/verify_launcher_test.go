@@ -127,7 +127,7 @@ func TestVerifyLauncherIsNotReadFromTheTicket(t *testing.T) {
 
 func TestHelpDocumentsVerifyLauncher(t *testing.T) {
 	help := renderHelp(t, verifyCmd)
-	for _, want := range []string{"--launcher stringArray", "verify_allow", "SIGTERM", "--check"} {
+	for _, want := range []string{"--launcher stringArray", "SIGTERM", "--check"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("verify help missing %q:\n%s", want, help)
 		}

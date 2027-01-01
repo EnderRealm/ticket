@@ -43,29 +43,31 @@ checkout registered here and a checkout that is not a directory are refused
 before anything runs, and nothing is recorded. --dir moves an eligible run; it
 makes nothing eligible.
 
-Commands are execed as argv, never through a shell, and run only if their
-program exactly matches an entry in verify_allow in ~/.ticket/config.yaml
-(default: go, make, cargo, pytest). Each is bounded by the project's
-verify_timeout (default 120s). Output is capped to its last 4KB; a failed
-criterion's whole output is kept in a private file under $TMPDIR that outlives
-tk, named beneath the failure and as output_file in --json.
+A command may name any program, a ./script in the checkout included, and runs
+as the user who runs verify. It is execed as argv, never through a shell, so a
+line carrying shell syntax outside quotes (&&, ||, |, ;, $(, a leading ! or ~)
+is refused without running: put the shell logic in a script or a quoted
+bash -c '...'. Each command is bounded by the project's verify_timeout (default
+120s). Output is capped to its last 4KB; a failed criterion's whole output is
+kept in a private file under $TMPDIR that outlives tk, named beneath the failure
+and as output_file in --json.
 
 Criteria whose commands parse to the same argv share one run: the command runs
 once per verification and each of them reports its result.
 
 --launcher execs each command through an argv prefix, one word per use, so a
-harness can run it as another user while tk reads the store and verify_allow
-as itself:
+harness can run it as another user while tk reads the store and its config as
+itself:
 
   tk verify 5c4 --criterion 1 --no-record --launcher sudo --launcher=-n \
     --launcher=-u --launcher weftagent1 --launcher=-H --launcher env --launcher=-i
 
-The prefix is trusted like --dir and checked against nothing; verify_allow is
-still checked against the criterion's own program, so a prefix cannot make a
-refused command run. There is no config key or MCP argument for it. On
-timeout the launcher's process group is sent SIGTERM, which sudo relays, then
-SIGKILL 2s later. With --check, a runnable criterion reports the argv a run
-would exec, prefix included.
+The prefix is trusted like --dir and checked against nothing; the criterion's
+own command is still checked first, so a prefix cannot make a refused command
+run. There is no config key or MCP argument for it. On timeout the launcher's
+process group is sent SIGTERM, which sudo relays, then SIGKILL 2s later. With
+--check, a runnable criterion reports the argv a run would exec, prefix
+included.
 
 --candidate names what is under test (a commit, a branch, a run) in the report
 and the recorded Test Results.
@@ -76,17 +78,16 @@ refuses it when the criteria changed during the run. Either refusal, or a
 server that cannot be reached, is reported as record_error (a warning without
 --json) beside the results, and the exit status is the run's.
 
-tk verify --policy, with no ticket id, prints the verify_allow list and the
-resolved project's verify_timeout as a run would enforce them right now;
---json for a script. An unreadable config is reported as the error with no
-list, never as the defaults.
+tk verify --policy, with no ticket id, prints the resolved project's
+verify_timeout as a run would enforce it right now; --json for a script. An
+unreadable config is reported as the error, never as the default.
 
 Exit status: 0 when nothing failed or was refused, 1 otherwise. With
 --criterion: 0 pass, 1 fail, 20 refused or unverified, or waiting on a person.
 
-The verify policy -- eligibility, the implementation field, verify_allow and
-what listing a program trusts, verify_timeout, the output cap, and the
-ticket_verify MCP tool's narrower dir -- is in docs/verify.md
+The verify policy -- eligibility, the implementation field, what may run,
+verify_timeout, the output cap, and the ticket_verify MCP tool's narrower dir --
+is in docs/verify.md
 (github.com/EnderRealm/ticket).`,
 	Example: `  tk verify 5c4
   tk verify 5c4 --dir /path/to/worktree --criterion 1 --no-record
@@ -122,9 +123,9 @@ func init() {
 	f.IntVar(&verifyCriterion, "criterion", 0, "run only criterion n (1-based): exit 0 pass, 1 fail, 20 refused or unverified, or waiting on a person")
 	f.BoolVar(&verifyNoRecord, "no-record", false, "skip writing the Test Results section")
 	f.BoolVar(&verifyCheck, "check", false, "with --criterion, report whether it would be refused without running or recording it: exit 0 runnable, 20 refused or unverified, or waiting on a person")
-	f.StringArrayVar(&verifyLauncher, "launcher", nil, "exec each command through this argv prefix, one word per use (repeat it; a word may start with -); trusted like --dir, never checked against verify_allow")
+	f.StringArrayVar(&verifyLauncher, "launcher", nil, "exec each command through this argv prefix, one word per use (repeat it; a word may start with -); trusted like --dir and checked against nothing")
 	f.StringVar(&verifyCandidate, "candidate", "", "name what is under test (a commit, a branch, a run) in the recorded result")
-	f.BoolVar(&verifyPolicy, "policy", false, "print the verify_allow list and the project's verify_timeout this machine would enforce, without a ticket (--json for a script)")
+	f.BoolVar(&verifyPolicy, "policy", false, "print the project's verify_timeout this machine would enforce, without a ticket (--json for a script)")
 	rootCmd.AddCommand(verifyCmd)
 }
 
@@ -213,15 +214,12 @@ func runVerify(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("--launcher: an empty word is not a launcher argument")
 		}
 	}
-	// The allow-list and the timeout both come from machine-local config only —
-	// there is no flag for either, so nothing in a ticket or the synced store can
-	// widen what runs or how long it may run. --dir moves the directory alone:
-	// the bound still belongs to the project whose checkout the run resolved to.
-	// --launcher wraps how an allowed command is execed; the allow-list is still
-	// checked against the command's own program.
-	allow, allowErr := project.VerifyAllow()
+	// The timeout comes from machine-local config only — there is no flag for it,
+	// so nothing in a ticket or the synced store can change how long a command
+	// may run. --dir moves the directory alone: the bound still belongs to the
+	// project whose checkout the run resolved to.
 	timeout, timeoutErr := project.VerifyTimeout(cfg, execProject)
-	policy := ticket.VerifyPolicy{Allow: allow, AllowErr: allowErr, Timeout: timeout, TimeoutErr: timeoutErr}
+	policy := ticket.VerifyPolicy{Timeout: timeout, TimeoutErr: timeoutErr}
 	if verifyCheck {
 		return reportVerifyCheck(t.id, ticket.CheckVerify(criteria, policy, verifyLauncher), dir, implementation, acceptanceID)
 	}
@@ -415,13 +413,10 @@ func reportVerifyCheck(id string, results []ticket.VerifyResult, dir, implementa
 }
 
 // reportVerifyPolicy prints what a verify run would enforce right now for the
-// project the repo resolves to, through the same project.VerifyAllow and
-// project.VerifyTimeout RunVerify is handed. An unreadable config is the error,
-// with no list, exactly as RunVerify refuses on it.
+// project the repo resolves to, through the same project.VerifyTimeout
+// RunVerify is handed. An unreadable config, or a project that does not
+// resolve, is the report's error rather than the command's.
 func reportVerifyPolicy() error {
-	// A project that does not resolve still leaves the allow-list answerable,
-	// and a config that does not load is exactly what the allow half reports, so
-	// a resolution failure is the timeout's error rather than the command's.
 	var name string
 	var resolveErr error
 	if hosted != nil {
@@ -430,12 +425,9 @@ func reportVerifyPolicy() error {
 		_, name, resolveErr = resolveTicketsDir()
 	}
 	cfg, cfgErr := project.Load()
-	report := ticket.VerifyPolicyReport{
-		VerifyAllowReport:   ticket.NewVerifyAllowReport(),
-		VerifyTimeoutReport: ticket.NewVerifyTimeoutReport(cfg, cfgErr, name),
-	}
+	report := ticket.NewVerifyTimeoutReport(cfg, cfgErr, name)
 	if resolveErr != nil {
-		report.VerifyTimeoutReport = ticket.VerifyTimeoutReport{TimeoutError: resolveErr.Error()}
+		report = ticket.VerifyTimeoutReport{TimeoutError: resolveErr.Error()}
 	}
 	if jsonOutput {
 		data, err := json.MarshalIndent(report, "", "  ")
@@ -444,11 +436,6 @@ func reportVerifyPolicy() error {
 		}
 		fmt.Println(string(data))
 		return nil
-	}
-	if report.Allow != nil {
-		fmt.Printf("verify_allow: %s\n", strings.Join(*report.Allow, ", "))
-	} else {
-		fmt.Printf("verify_allow: refused: %s\n", ticket.SanitizeControl(report.AllowError))
 	}
 	if report.Timeout != "" {
 		fmt.Printf("verify_timeout (%s): %s\n", name, report.Timeout)

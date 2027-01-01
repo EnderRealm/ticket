@@ -131,7 +131,7 @@ func (t deliveryRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 // ticket_verify, ticket_verify_status and
 // ticket_verify_cancel, which the server does not offer, run here: the ticket
 // is read through remote, the commands run in this machine's checkout under
-// its verify_allow and verify_timeout, and the report is recorded through
+// its verify_timeout, and the report is recorded through
 // record. ticket_store_info's verify_policy is this machine's, the policy
 // those runs enforce. The adapter holds no store.
 func NewAdapter(ctx context.Context, remote *Remote, record Recorder) (*Server, error) {

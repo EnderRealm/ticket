@@ -86,7 +86,7 @@ func newHostedFixture(t *testing.T) *hostedFixture {
 	os.Unsetenv(project.StoreRootEnv)
 	t.Setenv("TMPDIR", t.TempDir())
 
-	cfg := project.Config{CentralRoot: f.root, VerifyAllow: []string{"touch", "cat", "sh", "chmod"}, Projects: map[string]project.ProjectConfig{}}
+	cfg := project.Config{CentralRoot: f.root, Projects: map[string]project.ProjectConfig{}}
 	for _, ns := range []string{"alpha", "beta"} {
 		f.serviceRepo[ns] = checkout(t, "service "+ns)
 		cfg.Projects[ns] = project.ProjectConfig{Path: f.serviceRepo[ns], Store: "central"}
@@ -675,13 +675,12 @@ func TestHostedCLILocalVerification(t *testing.T) {
 	f := newHostedFixture(t)
 	f.seed("alpha", &ticket.Ticket{ID: "alpha-v001", Title: "Verified on the client", Body: "\nRuns where the code is.\n\n## Acceptance Criteria\n\n" +
 		"- The marker is written.\n  verify: touch hosted-ran\n" +
-		"- Refused by this machine's policy.\n  verify: cat checkout.txt\n" +
+		"- Written for a shell.\n  verify: cat checkout.txt | wc\n" +
 		"- Bounded by this machine's timeout.\n  verify: sleep 5\n" +
 		"- A person looks.\n  test: open it\n"})
 
-	// The client allows touch and sleep and bounds alpha at one second; the
-	// service host allows cat and bounds nothing. The client's policy is the
-	// one in force.
+	// The client bounds alpha at one second; the service host bounds nothing.
+	// The client's policy is the one in force.
 	main := checkout(t, "alice alpha")
 	worktree := filepath.Join(t.TempDir(), "candidate")
 	runGit(t, main, "worktree", "add", "-q", "-b", "candidate", worktree)
@@ -689,17 +688,15 @@ func TestHostedCLILocalVerification(t *testing.T) {
 		worktree = resolved
 	}
 	alice := f.client("alice-token", map[string]string{"alpha": main}, project.Config{
-		VerifyAllow: []string{"touch", "sleep"},
-		Projects:    map[string]project.ProjectConfig{"alpha": {VerifyTimeout: "1s"}},
+		Projects: map[string]project.ProjectConfig{"alpha": {VerifyTimeout: "1s"}},
 	})
 
-	// Check-only: nothing runs and nothing is recorded; the caller's policy
-	// decides.
+	// Check-only: nothing runs and nothing is recorded.
 	if r := tk(t, alice, main, nil, "verify", "alpha-v001", "--criterion", "1", "--check", "--json"); r.code != 0 || verifyReport(t, r.stdout).Results[0].Status != string(ticket.VerifyRunnable) {
-		t.Errorf("--check of an allowed criterion exited %d: %s%s", r.code, r.stdout, r.stderr)
+		t.Errorf("--check of a runnable criterion exited %d: %s%s", r.code, r.stdout, r.stderr)
 	}
 	if r := tk(t, alice, main, nil, "verify", "alpha-v001", "--criterion", "2", "--check", "--json"); r.code != verifyRefusedExit || verifyReport(t, r.stdout).Results[0].Status != string(ticket.VerifyRefused) {
-		t.Errorf("--check of a criterion this machine's verify_allow refuses exited %d: %s%s", r.code, r.stdout, r.stderr)
+		t.Errorf("--check of a criterion carrying shell syntax exited %d: %s%s", r.code, r.stdout, r.stderr)
 	}
 	if exists(filepath.Join(main, "hosted-ran")) || exists(filepath.Join(worktree, "hosted-ran")) {
 		t.Fatal("--check ran the command")
@@ -738,7 +735,7 @@ func TestHostedCLILocalVerification(t *testing.T) {
 	// The recorded result is on the ticket, naming the acceptance ID, the
 	// candidate and the directory the commands ran in.
 	recorded := f.testResults("alpha", "alpha-v001")
-	for _, want := range []string{"checkout " + worktree, "acceptance " + report.AcceptanceID, "candidate cand-7f3a", "- PASS (exit 0): The marker is written.", "- REFUSED (cat checkout.txt)", "- WAITING: A person looks."} {
+	for _, want := range []string{"checkout " + worktree, "acceptance " + report.AcceptanceID, "candidate cand-7f3a", "- PASS (exit 0): The marker is written.", "- REFUSED (cat checkout.txt | wc)", "- WAITING: A person looks."} {
 		if !strings.Contains(recorded, want) {
 			t.Errorf("recorded Test Results lack %q:\n%s", want, recorded)
 		}
@@ -775,7 +772,7 @@ func TestHostedCLILocalVerification(t *testing.T) {
 	}
 
 	// --policy reports this machine's policy for the project.
-	if policy := ok(t, alice, main, "verify", "--policy"); !strings.Contains(policy, "verify_allow: touch, sleep") || !strings.Contains(policy, "verify_timeout (alpha): 1s") {
+	if policy := ok(t, alice, main, "verify", "--policy"); strings.Contains(policy, "allow") || !strings.Contains(policy, "verify_timeout (alpha): 1s") {
 		t.Errorf("verify --policy:\n%s", policy)
 	}
 }
@@ -795,7 +792,7 @@ func TestHostedCLIVerifyWriteback(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(projectDir, 0o755) })
 
 	main := checkout(t, "alice alpha")
-	alice := f.client("alice-token", map[string]string{"alpha": main}, project.Config{VerifyAllow: []string{"sh", "chmod"}})
+	alice := f.client("alice-token", map[string]string{"alpha": main}, project.Config{})
 
 	// The command passed; the record was refused against criteria that are
 	// no longer the ticket's, and nothing old is attached to the new ones.
@@ -1117,7 +1114,8 @@ func TestHostedCLIListingsReadOnce(t *testing.T) {
 // A machine that had a central root keeps only each project's path in its
 // local config — `store: central` was in the shared config, which a hosted
 // machine no longer reads. Adding `server:` to it must leave its checkouts
-// registered: verify runs in them, and --repo <name> resolves to them.
+// registered: verify runs in them, and --repo <name> resolves to them. Its
+// leftover verify_allow refuses nothing.
 func TestHostedCLIPathOnlyConfig(t *testing.T) {
 	f := newHostedFixture(t)
 	f.seed("alpha", &ticket.Ticket{ID: "alpha-p001", Title: "Verified from a migrated machine", Body: "\n## Acceptance Criteria\n\n- The marker is written.\n  verify: touch pathonly-ran\n"})
@@ -1127,7 +1125,7 @@ func TestHostedCLIPathOnlyConfig(t *testing.T) {
 	home := t.TempDir()
 	// gone is a leftover the server does not register.
 	gone := checkout(t, "migrated gone")
-	config := fmt.Sprintf("central_root: %s\nserver: %s\nverify_allow:\n    - touch\nprojects:\n    alpha:\n        path: %s\n    beta:\n        path: %s\n    gone:\n        path: %s\n", t.TempDir(), f.url, alpha, beta, gone)
+	config := fmt.Sprintf("central_root: %s\nserver: %s\nverify_allow: []\nprojects:\n    alpha:\n        path: %s\n    beta:\n        path: %s\n    gone:\n        path: %s\n", t.TempDir(), f.url, alpha, beta, gone)
 	if err := os.MkdirAll(filepath.Join(home, ".ticket"), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -584,7 +584,7 @@ Counts come from one more run each way, with builds of the same two versions tha
 - **The number of processes does not fall.** Each agent session still has a `tk serve`; it is now an adapter with no store.
 - **The store is still read in full about twice per write**, 116 reads for 53 notes. Reads by clients come from memory.
 - **Single ownership is not enforced against tk 8.15.0 and earlier.** Only the procedure removes them.
-- **Verification runs on the client**, in its checkout and under its own `verify_allow`. The service records the result.
+- **Verification runs on the client**, in its checkout and under its own `verify_timeout`. The service records the result.
 - **MCP sessions do not survive a restart** (`ticket/reopen-hosted-tk-4085`).
 - **`TK_STORE_ROOT` still gives a local store.** It never syncs.
 

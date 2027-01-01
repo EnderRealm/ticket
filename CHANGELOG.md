@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- `tk verify` and `ticket_verify` refuse a verify line carrying shell syntax outside quotes (`&&`, `||`, `|`, `;`, `$(`, a command-position `!`, a leading `~`) whatever its program, naming the syntax and the fix. Commands still run as argv with no shell, so `cd sub && go test ./...` would otherwise run macOS's `/usr/bin/cd` and pass with no test run. A line that relied on passing such text to an already-permitted program now needs it quoted: `find . -name x -exec rm {} ';'`, not a bare `;`.
+
+### Removed
+- `verify_allow`, the list of programs a verify line could name, as decided in `ticket/remove-verify-allow-a86f`. A verify line now runs any program, `./` scripts in the checkout included, as the user who runs verify, so whoever can write a ticket body can run any program as that user. A `verify_allow` key left in `~/.ticket/config.yaml` is ignored, whatever its value, and dropped the next time tk writes the file.
+- The `allow` and `allow_error` keys and the `verify_allow:` line of `tk verify --policy`, and the same keys of `verify_policy` in `ticket_store_info`. The timeout keys are unchanged.
+
 ## [8.18.0] - 2026-12-31
 
 ### Added
