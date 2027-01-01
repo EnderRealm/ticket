@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [8.20.0] - 2027-01-01
 
 ### Added
 - The Studio's tk server installs each new release by itself. `deploy/launchd/tk-server-job.sh install` adds a third launchd job, which checks for a release every five minutes, verifies its checksum, and restarts the server on it. A release that does not come up and report its version is replaced by the previous binary and not tried again. `tk-server-job.sh pause` and `resume` stop and restart updates, and `updater.log` in the service HOME says what was installed or refused and why. README.md, "Releases on the live server", has the details and how to go back.
